@@ -1788,7 +1788,7 @@
       return 'badge-neutral';
     }
 
-    function setChatStatusBadge(label, statusKey) {
+    function setChatStatusBadge(label, statusKey, sinceMs) {
       if (!chatStatus) return;
       var cls = statusClass(statusKey);
       chatStatus.className = 'badge ' + cls;
@@ -1800,6 +1800,18 @@
         chatStatus.appendChild(dot);
       }
       chatStatus.appendChild(document.createTextNode(label));
+      if (cls.indexOf('is-running') !== -1 && sinceMs) {
+        var elapsed = document.createElement('span');
+        elapsed.id = 'chat-working-elapsed';
+        elapsed.className = 'mono tabular';
+        elapsed.dataset.since = String(sinceMs);
+        elapsed.textContent = formatElapsed(sinceMs);
+        chatStatus.appendChild(elapsed);
+        stopTicker();
+        tickTimer = setInterval(updateWorkingElapsed, 1000);
+      } else {
+        stopTicker();
+      }
     }
 
     function isRunningStatus(data) {
@@ -2123,42 +2135,6 @@
         chatMessages.appendChild(optItem);
       }
 
-      if (running || pending) {
-        var workBox = document.createElement('div');
-        workBox.className = 'chat-msg chat-working';
-        workBox.setAttribute('role', 'status');
-        workBox.setAttribute('aria-live', 'polite');
-
-        var dot = document.createElement('span');
-        dot.className = 'pulse-dot';
-        dot.setAttribute('aria-hidden', 'true');
-        workBox.appendChild(dot);
-
-        var label = document.createElement('span');
-        if (pending && pending.sending) {
-          label.textContent = 'Sending message to ' + roleTitle + '...';
-        } else if (pending) {
-          label.textContent = 'Message received. ' + roleTitle + ' is working on a reply...';
-        } else {
-          label.textContent = roleTitle + ' is working...';
-        }
-        workBox.appendChild(label);
-
-        var elapsed = document.createElement('span');
-        elapsed.id = 'chat-working-elapsed';
-        elapsed.className = 'mono muted tabular';
-        var startedAt = (pending && pending.startedAt) || opts.runningSince || Date.now();
-        elapsed.dataset.since = String(startedAt);
-        elapsed.textContent = formatElapsed(startedAt);
-        workBox.appendChild(elapsed);
-
-        chatMessages.appendChild(workBox);
-        stopTicker();
-        tickTimer = setInterval(updateWorkingElapsed, 1000);
-      } else {
-        stopTicker();
-      }
-
       if (wasNearBottom) {
         chatMessages.scrollTop = chatMessages.scrollHeight;
       }
@@ -2217,7 +2193,8 @@
         if (data.waitingForInput) {
           setChatStatusBadge('waiting for input', 'waiting');
         } else if (running || pending) {
-          setChatStatusBadge('working', 'working');
+          var started = (pending && pending.startedAt) || data._runningSince || Date.now();
+          setChatStatusBadge('working', 'working', started);
         } else {
           setChatStatusBadge(data.status || 'unknown', data.status);
         }
@@ -2450,7 +2427,7 @@
           prevTotalCount: (currentData.messages || []).length
         };
         pendingByRole[role] = pending;
-        setChatStatusBadge('sending', 'sending');
+        setChatStatusBadge('sending', 'sending', pending.startedAt);
         renderMessages(currentData.messages || [], {
           forceScroll: true,
           pending: pending,
@@ -2470,7 +2447,7 @@
           pendingAttachments = [];
           renderAttachmentTray();
           pending.sending = false;
-          setChatStatusBadge('working', 'working');
+          setChatStatusBadge('working', 'working', pending.startedAt);
           renderMessages(currentData.messages || [], {
             forceScroll: true,
             pending: pending,

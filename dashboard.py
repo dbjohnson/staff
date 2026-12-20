@@ -2971,9 +2971,20 @@ def render_chat_pane(directory_rows, read_only=False):
         cls = 'chat-tab active' if r == default_role else 'chat-tab'
         tabs.append(f'<button type="button" class="{cls}" data-role="{e(r)}">{e(row.get("title") or r)}</button>')
 
+    chat_meta_html = (
+        '<div class="chat-meta">'
+        '<div class="chat-meta-left">'
+        f'<strong id="chat-title">{e(bound[0].get("title") or default_role)}</strong>'
+        '<span id="chat-model" class="mono muted">Loading...</span>'
+        '</div>'
+        '<span id="chat-status" class="badge badge-neutral">loading</span>'
+        '</div>'
+    )
+
     if not read_only:
         composer_html = (
             '<div class="chat-composer-wrap" id="chat-dropzone">'
+            f'{chat_meta_html}'
             '<div id="chat-drop-hint" class="chat-drop-hint hidden">Drop screenshot to attach</div>'
             '<div id="chat-attachments" class="chat-attachments hidden"></div>'
             '<form id="chat-form" class="chat-composer">'
@@ -2991,6 +3002,7 @@ def render_chat_pane(directory_rows, read_only=False):
     else:
         composer_html = (
             '<div class="chat-composer-wrap">'
+            f'{chat_meta_html}'
             '<div class="panel-sub">Read-only mode enabled. Sending chat messages is disabled.</div>'
             '</div>'
         )
@@ -3003,13 +3015,6 @@ def render_chat_pane(directory_rows, read_only=False):
         f'<button type="button" id="chat-refresh-btn" class="btn btn-icon" title="Refresh chat" aria-label="Refresh chat">{icon_svg("refresh", 14)}</button>'
         '</div>'
         f'<div class="chat-tabs" role="tablist">{"".join(tabs)}</div>'
-        '<div class="chat-meta">'
-        '<div class="chat-meta-left">'
-        f'<strong id="chat-title">{e(bound[0].get("title") or default_role)}</strong>'
-        '<span id="chat-model" class="mono muted">Loading...</span>'
-        '</div>'
-        '<span id="chat-status" class="badge badge-neutral">loading</span>'
-        '</div>'
         '<div id="chat-feedback" class="feedback hidden"></div>'
         '</div>'
         '<div id="chat-messages" class="chat-messages">'

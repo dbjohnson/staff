@@ -810,11 +810,14 @@ section.panel, .card {
   border-top: 1px solid var(--border);
 }
 .chat-composer-wrap {
-  padding: 0.65rem 0.85rem 0.8rem;
+  padding: 0.55rem 0.85rem 0.75rem;
   border-top: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
   position: relative;
+}
+.chat-composer-wrap .chat-meta {
+  margin-bottom: 0.48rem;
 }
 .chat-pane.is-dragover .chat-composer-wrap {
   background: var(--accent-soft);
