@@ -1,4 +1,4 @@
-"""Offline tests for the read-only local staff dashboard."""
+"""Offline tests for the local staff dashboard (writable and read-only modes)."""
 from contextlib import closing
 from datetime import datetime, timedelta
 import http.client
@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from zoneinfo import ZoneInfo
 
 import dashboard
@@ -57,35 +58,68 @@ class DashboardTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.server = dashboard.create_server('127.0.0.1', 0, root=self.root, quiet=True)
+        self.t3_calls = []
+        self.t3_handler = self._default_fake_t3
+        self.server = self._start_server(read_only=False)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(
-            target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True
+
+    def _default_fake_t3(self, argv, cwd, prompt=None, timeout=20):
+        raise dashboard.T3UnavailableError('No fake T3 response configured.')
+
+    def _dispatch_fake_t3(self, argv, cwd, prompt=None, timeout=20):
+        self.t3_calls.append({'argv': list(argv), 'cwd': str(cwd), 'prompt': prompt, 'timeout': timeout})
+        return self.t3_handler(argv, cwd, prompt=prompt, timeout=timeout)
+
+    def _start_server(self, read_only=False):
+        server = dashboard.create_server(
+            '127.0.0.1', 0, root=self.root, quiet=True,
+            read_only=read_only, t3_runner=self._dispatch_fake_t3,
         )
-        self.thread.start()
-        self.addCleanup(self._stop_server)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True
+        )
+        thread.start()
 
-    def _stop_server(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
+        def _stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
-    def request(self, method, path, body=None):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(_stop)
+        return server
+
+    def request(self, method, path, body=None, headers=None, port=None):
+        target_port = self.port if port is None else port
+        conn = http.client.HTTPConnection('127.0.0.1', target_port, timeout=5)
         try:
-            conn.request(method, path, body=body)
+            conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
             raw = resp.read()
-            headers = {k.lower(): v for k, v in resp.getheaders()}
-            return resp.status, headers, raw.decode('utf-8', errors='replace')
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, resp_headers, raw.decode('utf-8', errors='replace')
         finally:
             conn.close()
+
+    def post_json(self, path, payload, csrf=True, extra_headers=None, port=None, server=None):
+        srv = self.server if server is None else server
+        target_port = srv.server_address[1] if port is None else port
+        hdrs = {'Content-Type': 'application/json'}
+        if csrf is True:
+            hdrs['X-CSRF-Token'] = srv.csrf_token
+        elif isinstance(csrf, str):
+            hdrs['X-CSRF-Token'] = csrf
+        if extra_headers:
+            hdrs.update(extra_headers)
+        return self.request('POST', path, body=json.dumps(payload), headers=hdrs, port=target_port)
 
     def assertSecurityHeaders(self, headers):
         csp = headers.get('content-security-policy', '')
         self.assertIn("default-src 'none'", csp)
-        self.assertIn("script-src 'none'", csp)
+        self.assertIn("script-src 'self'", csp)
+        self.assertIn("style-src 'self'", csp)
+        self.assertIn("form-action 'self'", csp)
         self.assertIn("frame-ancestors 'none'", csp)
+        self.assertNotIn('unsafe-inline', csp)
         self.assertEqual(headers.get('x-content-type-options'), 'nosniff')
         self.assertEqual(headers.get('cache-control'), 'no-store')
 
@@ -93,13 +127,21 @@ class DashboardTestCase(unittest.TestCase):
         status, headers, body = self.request('GET', '/')
         self.assertEqual(status, 200)
         self.assertSecurityHeaders(headers)
-        self.assertIn('Read-only', body)
+        self.assertIn('Interactive', body)
         self.assertIn('America/Detroit', body)
         self.assertIn('No commitments database found', body)
         self.assertFalse((self.root / '.staff').exists())
         self.assertEqual(list(self.root.iterdir()), [])
 
-        # Empty .staff/ directory still creates no database files.
+        # Read-only server on empty root also creates no files and shows Read-only badge.
+        ro_server = self._start_server(read_only=True)
+        ro_status, ro_headers, ro_body = self.request('GET', '/', port=ro_server.server_address[1])
+        self.assertEqual(ro_status, 200)
+        self.assertSecurityHeaders(ro_headers)
+        self.assertIn('Read-only', ro_body)
+        self.assertFalse((self.root / '.staff').exists())
+
+        # Empty .staff/ directory creates no database files.
         (self.root / '.staff').mkdir()
         status, headers, body = self.request('GET', '/')
         self.assertEqual(status, 200)
@@ -113,11 +155,19 @@ class DashboardTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('No commitments recorded yet', body)
 
-    def test_health_style_and_head(self):
+    def test_health_style_app_js_and_head(self):
         status, headers, body = self.request('GET', '/api/health')
         self.assertEqual(status, 200)
         self.assertSecurityHeaders(headers)
-        self.assertEqual(json.loads(body), {'status': 'ok', 'read_only': True})
+        self.assertEqual(json.loads(body), {'status': 'ok', 'read_only': False})
+
+        ro_server = self._start_server(read_only=True)
+        ro_status, ro_headers, ro_body = self.request(
+            'GET', '/api/health', port=ro_server.server_address[1]
+        )
+        self.assertEqual(ro_status, 200)
+        self.assertSecurityHeaders(ro_headers)
+        self.assertEqual(json.loads(ro_body), {'status': 'ok', 'read_only': True})
 
         h_status, h_headers, h_body = self.request('HEAD', '/api/health')
         self.assertEqual(h_status, 200)
@@ -130,6 +180,12 @@ class DashboardTestCase(unittest.TestCase):
         self.assertSecurityHeaders(s_headers)
         self.assertIn('text/css', s_headers['content-type'])
         self.assertIn('.topbar', s_body)
+
+        j_status, j_headers, j_body = self.request('GET', '/app.js')
+        self.assertEqual(j_status, 200)
+        self.assertSecurityHeaders(j_headers)
+        self.assertIn('application/javascript', j_headers['content-type'])
+        self.assertIn('X-CSRF-Token', j_body)
 
     def test_commitments_and_item_history(self):
         today = datetime.now(TZ).date()
@@ -173,6 +229,8 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('Internal review', body)
         self.assertIn('Closed commitments (1)', body)
         self.assertIn('old-task', body)
+        self.assertIn('+ Add commitment', body)
+        self.assertIn('Mark done', body)
 
         status, headers, detail = self.request('GET', '/item/budget-signoff')
         self.assertEqual(status, 200)
@@ -182,6 +240,7 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('created', detail)
         self.assertIn('deadline confirmed', detail)
         self.assertIn('Draft Q2 budget', detail)
+        self.assertIn('js-edit-commitment', detail)
 
         status, _, _ = self.request('GET', '/item/does-not-exist')
         self.assertEqual(status, 404)
@@ -256,10 +315,88 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('<h1>Weekly plan</h1>', note_body)
         self.assertIn('<blockquote><p>Keep it simple.</p></blockquote>', note_body)
         self.assertIn('<ol><li>First item</li><li>Second item</li></ol>', note_body)
-        self.assertIn('href="https://example.com/path?a=1&amp;b=2"', note_body)
+        self.assertIn(
+            '<a href="https://example.com/path?a=1&amp;b=2" rel="noopener noreferrer" target="_blank">example</a>',
+            note_body,
+        )
 
         status, _, _ = self.request('GET', '/note/missing.md')
         self.assertEqual(status, 404)
+
+    def test_markdown_v1_features_and_xss(self):
+        notes_dir = self.root / 'memory/private'
+        notes_dir.mkdir(parents=True)
+        (notes_dir / '2026-12-19-ai-plan.md').write_text('# AI plan\n', encoding='utf-8')
+        (notes_dir / 'foo.md').write_text('# Foo\n', encoding='utf-8')
+
+        md = (
+            'Line one wraps\n'
+            'onto line two.\n\n'
+            'Hard break here  \n'
+            'next line.\n\n'
+            'Emphasis: ***bold italic***, **bold**, and *italic*.\n\n'
+            '| Name | Link | Notes |\n'
+            '| --- | :---: | ---: |\n'
+            '| **Plan** | [AI Plan](../memory/private/2026-12-19-ai-plan.md) | `a|b` |\n'
+            '| `XSS` | [bad](javascript:alert(1)) | <script>alert(2)</script> |\n\n'
+            'Relative links: [Foo1](memory/private/foo.md), [Foo2](./foo.md), '
+            '[Escape](../README.md), [Traversal](../memory/private/../README.md).\n\n'
+            'File ref: [staff.py:84](/home/bryan/code/staff/staff.py:84).\n\n'
+            'External: [Docs](https://example.com/docs).\n\n'
+            'Unsafe: [j](javascript:alert(1)) [d](data:text/html,<b>x</b>) [v](vbscript:msgbox(1)).\n\n'
+            '- Parent A\n'
+            '  - Child A1\n'
+            '    1. Step 1\n'
+            '    2. Step 2\n'
+            '  - Child A2\n'
+            '- Parent B\n'
+        )
+        rendered = dashboard.render_markdown(md, root=self.root)
+
+        # Paragraph wrapping vs trailing two-space hard break.
+        self.assertIn('<p>Line one wraps onto line two.</p>', rendered)
+        self.assertIn('<p>Hard break here<br>next line.</p>', rendered)
+
+        # Emphasis parsing with no misnested tags.
+        self.assertIn('<strong><em>bold italic</em></strong>, <strong>bold</strong>, and <em>italic</em>', rendered)
+        self.assertNotIn('<strong>*bold italic</strong>*', rendered)
+
+        # Markdown table with inline formatting and escaped XSS.
+        self.assertIn('<div class="table-wrap"><table>', rendered)
+        self.assertIn('<th class="align-center">Link</th>', rendered)
+        self.assertIn('<th class="align-right">Notes</th>', rendered)
+        self.assertIn('<td><strong>Plan</strong></td>', rendered)
+        self.assertIn('<a href="/note/2026-12-19-ai-plan.md">AI Plan</a>', rendered)
+        self.assertIn('<code>a|b</code>', rendered)
+        self.assertNotIn('<script>alert(2)</script>', rendered)
+        self.assertIn('&lt;script&gt;alert(2)&lt;/script&gt;', rendered)
+
+        # Relative note links vs rejected traversal links.
+        self.assertIn('<a href="/note/foo.md">Foo1</a>', rendered)
+        self.assertIn('<a href="/note/foo.md">Foo2</a>', rendered)
+        self.assertNotIn('/note/README.md', rendered)
+
+        # Absolute local file reference.
+        self.assertIn('<code class="file-ref">staff.py:84</code>', rendered)
+
+        # External link target and rel.
+        self.assertIn(
+            '<a href="https://example.com/docs" rel="noopener noreferrer" target="_blank">Docs</a>',
+            rendered,
+        )
+
+        # Unsafe schemes remain escaped plain text.
+        self.assertNotIn('href="javascript:', rendered)
+        self.assertNotIn('href="data:', rendered)
+        self.assertNotIn('href="vbscript:', rendered)
+        self.assertNotIn('<b>x</b>', rendered)
+
+        # Nested lists.
+        self.assertIn(
+            '<ul><li>Parent A<ul><li>Child A1<ol><li>Step 1</li><li>Step 2</li></ol></li>'
+            '<li>Child A2</li></ul></li><li>Parent B</li></ul>',
+            rendered,
+        )
 
     def test_xss_escaping_in_sqlite_and_markdown(self):
         db_path = self.root / '.staff/staff.sqlite3'
@@ -352,6 +489,13 @@ class DashboardTestCase(unittest.TestCase):
             self.assertNotIn('nested secret', body)
             self.assertNotIn('plain text', body)
 
+        # POST /api/note/ rejects traversal as well.
+        for bad_note in ('..%2F..%2Foutside.md', 'sub%2Fnested.md', 'plain.txt'):
+            status, headers, _ = self.post_json(f'/api/note/{bad_note}', {'content': 'pwned'})
+            self.assertEqual(status, 400, bad_note)
+            self.assertSecurityHeaders(headers)
+        self.assertEqual((self.root / 'outside.md').read_text(encoding='utf-8'), 'outside secret')
+
     def test_symlink_rejection(self):
         outside = tempfile.TemporaryDirectory()
         self.addCleanup(outside.cleanup)
@@ -376,16 +520,23 @@ class DashboardTestCase(unittest.TestCase):
         self.assertSecurityHeaders(headers)
         self.assertNotIn('TOP_SECRET_VALUE', body)
 
-        # 2. Symlinked priorities.md
+        status, _, _ = self.post_json('/api/note/link.md', {'content': 'overwrite attempt'})
+        self.assertEqual(status, 403)
+        self.assertEqual(secret_file.read_text(encoding='utf-8'), 'TOP_SECRET_VALUE')
+
+        # 2. Symlinked priorities.md (read and write both refused)
         (self.root / '.staff').mkdir()
         prio_link = self.root / '.staff/priorities.md'
         prio_link.symlink_to(secret_file)
         status, _, body = self.request('GET', '/')
         self.assertEqual(status, 403)
         self.assertNotIn('TOP_SECRET_VALUE', body)
+        status, _, _ = self.post_json('/api/priorities', {'content': 'overwrite attempt'})
+        self.assertEqual(status, 403)
+        self.assertEqual(secret_file.read_text(encoding='utf-8'), 'TOP_SECRET_VALUE')
         prio_link.unlink()
 
-        # 3. Symlinked staff.sqlite3
+        # 3. Symlinked staff.sqlite3 (read and write refused)
         ext_staff_db = outside_dir / 'ext_staff.sqlite3'
         create_staff_db(ext_staff_db)
         staff_link = self.root / '.staff/staff.sqlite3'
@@ -393,6 +544,11 @@ class DashboardTestCase(unittest.TestCase):
         status, _, _ = self.request('GET', '/')
         self.assertEqual(status, 403)
         status, _, _ = self.request('GET', '/item/any')
+        self.assertEqual(status, 403)
+        status, _, _ = self.post_json(
+            '/api/commitments/add',
+            {'key': 'sym-test', 'action': 'x', 'owner': 'Bryan', 'source': 's'},
+        )
         self.assertEqual(status, 403)
         staff_link.unlink()
 
@@ -405,6 +561,11 @@ class DashboardTestCase(unittest.TestCase):
         self.assertEqual(status, 403)
         status, _, _ = self.request('GET', '/item/any')
         self.assertEqual(status, 403)
+        status, _, _ = self.post_json(
+            '/api/commitments/add',
+            {'key': 'wal-test', 'action': 'x', 'owner': 'Bryan', 'source': 's'},
+        )
+        self.assertEqual(status, 403)
         wal_link.unlink()
         real_staff_db.unlink()
 
@@ -416,6 +577,8 @@ class DashboardTestCase(unittest.TestCase):
         status, _, _ = self.request('GET', '/')
         self.assertEqual(status, 403)
         status, _, _ = self.request('GET', '/job/any')
+        self.assertEqual(status, 403)
+        status, _, _ = self.request('GET', '/api/chat/chief')
         self.assertEqual(status, 403)
         dir_link.unlink()
 
@@ -472,17 +635,370 @@ class DashboardTestCase(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('Refusing unsafe bind host', proc.stderr)
 
-    def test_method_not_allowed(self):
-        for method in ('POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'):
+    def test_method_not_allowed_and_read_only_mode(self):
+        for method in ('PUT', 'PATCH', 'DELETE', 'OPTIONS'):
             status, headers, _ = self.request(method, '/', body='x=1')
             self.assertEqual(status, 405, method)
             self.assertEqual(headers.get('allow'), 'GET, HEAD')
             self.assertSecurityHeaders(headers)
 
-        status, headers, _ = self.request('POST', '/api/health', body='{}')
-        self.assertEqual(status, 405)
-        self.assertEqual(headers.get('allow'), 'GET, HEAD')
+        # Non-writable endpoints reject POST even in writable mode.
+        for path in ('/', '/api/health'):
+            status, headers, _ = self.request('POST', path, body='{}')
+            self.assertEqual(status, 405, path)
+            self.assertEqual(headers.get('allow'), 'GET, HEAD')
+            self.assertSecurityHeaders(headers)
+
+        # --read-only server rejects ALL POST endpoints with 405 and hides write controls.
+        ro_server = self._start_server(read_only=True)
+        ro_port = ro_server.server_address[1]
+
+        status, _, home = self.request('GET', '/', port=ro_port)
+        self.assertEqual(status, 200)
+        self.assertIn('Read-only', home)
+        self.assertNotIn('+ Add commitment', home)
+        self.assertNotIn('priorities-edit-btn', home)
+        self.assertNotIn('meta name="csrf-token"', home)
+
+        for path in (
+            '/api/commitments/add',
+            '/api/commitments/update',
+            '/api/priorities',
+            '/api/note/test.md',
+            '/api/chat/chief',
+        ):
+            status, headers, _ = self.post_json(path, {'content': 'x'}, server=ro_server)
+            self.assertEqual(status, 405, path)
+            self.assertEqual(headers.get('allow'), 'GET, HEAD')
+            self.assertSecurityHeaders(headers)
+
+    def test_csrf_and_origin_protection(self):
+        # Missing CSRF token -> 403
+        status, headers, body = self.post_json('/api/priorities', {'content': 'hi'}, csrf=False)
+        self.assertEqual(status, 403)
         self.assertSecurityHeaders(headers)
+        self.assertIn('CSRF', body)
+
+        # Wrong CSRF token -> 403
+        status, _, _ = self.post_json('/api/priorities', {'content': 'hi'}, csrf='wrong-token')
+        self.assertEqual(status, 403)
+
+        # Cross-origin Origin header -> 403
+        status, _, _ = self.post_json(
+            '/api/priorities', {'content': 'hi'},
+            extra_headers={'Origin': 'http://evil.example'},
+        )
+        self.assertEqual(status, 403)
+
+        # Mismatched port in Origin -> 403
+        status, _, _ = self.post_json(
+            '/api/priorities', {'content': 'hi'},
+            extra_headers={'Origin': f'http://127.0.0.1:{self.port + 1}'},
+        )
+        self.assertEqual(status, 403)
+
+        # Cross-site Sec-Fetch-Site -> 403
+        status, _, _ = self.post_json(
+            '/api/priorities', {'content': 'hi'},
+            extra_headers={'Sec-Fetch-Site': 'cross-site'},
+        )
+        self.assertEqual(status, 403)
+
+        # Matching Origin + same-origin Sec-Fetch-Site + valid CSRF -> 200
+        status, _, body = self.post_json(
+            '/api/priorities', {'content': '# Allowed\n'},
+            extra_headers={
+                'Origin': f'http://127.0.0.1:{self.port}',
+                'Sec-Fetch-Site': 'same-origin',
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['ok'])
+
+        # Form-encoded body with csrf_token field -> 200
+        form_body = urllib.parse.urlencode({
+            'csrf_token': self.server.csrf_token,
+            'key': 'form-item',
+            'action': 'Submitted via form',
+            'owner': 'Bryan',
+            'status': 'open',
+            'source': 'web-form',
+        })
+        status, _, body = self.request(
+            'POST', '/api/commitments/add', body=form_body,
+            headers={'Content-Type': 'application/x-www-form-urlencoded'},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['item']['key'], 'form-item')
+
+    def test_commitments_add_and_update_api(self):
+        # Add valid commitment
+        status, headers, body = self.post_json(
+            '/api/commitments/add',
+            {
+                'key': 'launch-v1',
+                'action': 'Review v1 dashboard',
+                'owner': 'Bryan',
+                'status': 'decision',
+                'due': '2027-01-15',
+                'review_on': '2027-01-10',
+                'source': 'brief-1',
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        data = json.loads(body)
+        self.assertEqual(data['item']['key'], 'launch-v1')
+        self.assertEqual(data['item']['due'], '2027-01-15')
+        self.assertEqual(data['item']['review_on'], '2027-01-10')
+
+        # Restrictive permissions on .staff and staff.sqlite3
+        self.assertEqual((self.root / '.staff').stat().st_mode & 0o077, 0)
+        self.assertEqual((self.root / '.staff/staff.sqlite3').stat().st_mode & 0o077, 0)
+
+        # Duplicate key -> 409
+        status, _, _ = self.post_json(
+            '/api/commitments/add',
+            {'key': 'launch-v1', 'action': 'Dup', 'owner': 'Bryan', 'source': 's'},
+        )
+        self.assertEqual(status, 409)
+
+        # Invalid inputs -> 400
+        invalid_adds = [
+            {'key': 'BAD KEY!', 'action': 'x', 'owner': 'Bryan', 'source': 's'},
+            {'key': 'ok-key', 'action': '   ', 'owner': 'Bryan', 'source': 's'},
+            {'key': 'ok-key', 'action': 'x', 'owner': 'Bryan', 'source': 's', 'status': 'done'},
+            {'key': 'ok-key', 'action': 'x', 'owner': 'Bryan', 'source': 's', 'due': '2027-02-29'},
+            {'key': 'ok-key', 'action': 'x', 'owner': 'Bryan', 'source': 's', 'review_on': '01/01/2027'},
+        ]
+        for bad in invalid_adds:
+            status, _, _ = self.post_json('/api/commitments/add', bad)
+            self.assertEqual(status, 400, bad)
+
+        # Update unknown key -> 404
+        status, _, _ = self.post_json(
+            '/api/commitments/update',
+            {'key': 'no-such-key', 'status': 'done'},
+        )
+        self.assertEqual(status, 404)
+
+        # Partial update clears due, keeps review_on/action/owner/source, uses default reason
+        status, _, body = self.post_json(
+            '/api/commitments/update',
+            {'key': 'launch-v1', 'due': 'clear', 'status': 'open'},
+        )
+        self.assertEqual(status, 200)
+        updated = json.loads(body)['item']
+        self.assertIsNone(updated['due'])
+        self.assertEqual(updated['review_on'], '2027-01-10')
+        self.assertEqual(updated['action'], 'Review v1 dashboard')
+        self.assertEqual(updated['status'], 'open')
+
+        # Quick mark done with explicit reason
+        status, _, body = self.post_json(
+            '/api/commitments/update',
+            {'key': 'launch-v1', 'status': 'done', 'reason': 'Verified complete'},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['item']['status'], 'done')
+
+        # Verify append-only events audit trail in SQLite
+        with closing(sqlite3.connect(self.root / '.staff/staff.sqlite3')) as db:
+            rows = db.execute(
+                'SELECT reason, snapshot FROM events WHERE key=? ORDER BY id ASC',
+                ('launch-v1',),
+            ).fetchall()
+        self.assertEqual([r[0] for r in rows], ['created', 'Updated via dashboard', 'Verified complete'])
+        self.assertEqual(json.loads(rows[-1][1])['status'], 'done')
+
+    def test_atomic_priorities_and_note_save_api(self):
+        # Priorities save creates .staff/priorities.md with 0o600 and no leftover temp files.
+        md_content = '# Priorities\n\n- ***Ship*** v1\n- <script>alert(1)</script>\n'
+        status, headers, body = self.post_json('/api/priorities', {'content': md_content})
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        data = json.loads(body)
+        self.assertEqual(data['content'], md_content)
+        self.assertIn('<strong><em>Ship</em></strong>', data['rendered_html'])
+        self.assertNotIn('<script>alert(1)</script>', data['rendered_html'])
+
+        prio_path = self.root / '.staff/priorities.md'
+        self.assertEqual(prio_path.read_text(encoding='utf-8'), md_content)
+        self.assertEqual(prio_path.stat().st_mode & 0o077, 0)
+        self.assertEqual([p.name for p in (self.root / '.staff').iterdir() if p.name.startswith('.tmp-')], [])
+
+        # Existing note atomic save
+        notes_dir = self.root / 'memory/private'
+        notes_dir.mkdir(parents=True)
+        note_path = notes_dir / 'plan.md'
+        note_path.write_text('# Old\n', encoding='utf-8')
+
+        new_note = '# Updated\n\n| Col |\n| --- |\n| Value |\n'
+        status, headers, body = self.post_json('/api/note/plan.md', {'content': new_note})
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        ndata = json.loads(body)
+        self.assertEqual(ndata['name'], 'plan.md')
+        self.assertEqual(ndata['size'], len(new_note.encode('utf-8')))
+        self.assertIn('<table>', ndata['rendered_html'])
+        self.assertEqual(note_path.read_text(encoding='utf-8'), new_note)
+        self.assertEqual(note_path.stat().st_mode & 0o077, 0)
+        self.assertEqual([p.name for p in notes_dir.iterdir() if p.name.startswith('.tmp-')], [])
+
+        # Missing note -> 404 (does not create arbitrary new files)
+        status, _, _ = self.post_json('/api/note/nonexistent.md', {'content': 'nope'})
+        self.assertEqual(status, 404)
+        self.assertFalse((notes_dir / 'nonexistent.md').exists())
+
+    def test_chat_api_get_and_post_with_mock_t3(self):
+        dir_path = self.root / '.staff/directory.sqlite3'
+        create_directory_db(dir_path)
+        with closing(sqlite3.connect(dir_path)) as db:
+            db.execute(
+                'INSERT INTO directory VALUES (?,?,?,?)',
+                ('chief', 'thr_chief_1', 'Chief of Staff', '2026-12-19T18:00:00+00:00'),
+            )
+            db.execute(
+                'INSERT INTO directory VALUES (?,?,?,?)',
+                ('research', None, 'Research Director', '2026-12-19T18:05:00+00:00'),
+            )
+            db.commit()
+
+        def fake_t3(argv, cwd, prompt=None, timeout=20):
+            if argv[0] == 'show':
+                return {
+                    'thread': {
+                        'threadId': argv[1],
+                        'title': 'Chief of Staff',
+                        'status': 'completed',
+                        'providerInstanceId': 'antigravity',
+                        'model': 'gemini-4-neon',
+                        'waitingForInput': False,
+                    },
+                    'messages': [
+                        {
+                            'role': 'user',
+                            'text': 'Check [staff.py:84](/home/bryan/code/staff/staff.py:84)',
+                            'runId': 'run_1',
+                            'timestamp': '2026-12-19T20:00:00Z',
+                        },
+                        {
+                            'role': 'assistant',
+                            'text': 'Done! <script>alert("chat")</script>',
+                            'runId': 'run_1',
+                            'timestamp': '2026-12-19T20:01:00Z',
+                        },
+                    ],
+                }
+            if argv[0] == 'send':
+                return {'threadId': argv[1], 'status': 'running', 'runId': 'run_2'}
+            raise AssertionError(f'Unexpected argv: {argv}')
+
+        self.t3_handler = fake_t3
+
+        # GET /api/chat/chief?messages=999 clamps to 50 and renders escaped Markdown
+        status, headers, body = self.request('GET', '/api/chat/chief?messages=999')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        data = json.loads(body)
+        self.assertEqual(data['role'], 'chief')
+        self.assertEqual(data['threadId'], 'thr_chief_1')
+        self.assertEqual(data['providerInstanceId'], 'antigravity')
+        self.assertEqual(data['model'], 'gemini-4-neon')
+        self.assertEqual(self.t3_calls[-1]['argv'], ['show', 'thr_chief_1', '--messages', '50'])
+        self.assertIn('<code class="file-ref">staff.py:84</code>', data['messages'][0]['rendered_html'])
+        self.assertNotIn('<script>', data['messages'][1]['rendered_html'])
+        self.assertIn('&lt;script&gt;', data['messages'][1]['rendered_html'])
+
+        # POST /api/chat/chief uses bound thread ID (ignores client threadId) and passes NO --wait
+        status, headers, body = self.post_json(
+            '/api/chat/chief',
+            {'message': 'Status update please', 'threadId': 'thr_evil_override'},
+        )
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        send_data = json.loads(body)
+        self.assertEqual(send_data['threadId'], 'thr_chief_1')
+        self.assertEqual(self.t3_calls[-1]['argv'], ['send', 'thr_chief_1', '-'])
+        self.assertNotIn('--wait', self.t3_calls[-1]['argv'])
+        self.assertEqual(self.t3_calls[-1]['prompt'], 'Status update please')
+
+        # Blank or oversized message -> 400
+        status, _, _ = self.post_json('/api/chat/chief', {'message': '   '})
+        self.assertEqual(status, 400)
+        status, _, _ = self.post_json('/api/chat/chief', {'message': 'a' * 16001})
+        self.assertEqual(status, 400)
+
+        # Unbound or unknown role -> 404
+        status, _, _ = self.request('GET', '/api/chat/research')
+        self.assertEqual(status, 404)
+        status, _, _ = self.request('GET', '/api/chat/nonexistent')
+        self.assertEqual(status, 404)
+        status, _, _ = self.post_json('/api/chat/nonexistent', {'message': 'hi'})
+        self.assertEqual(status, 404)
+
+        # T3 unavailable -> 503 JSON
+        def broken_t3(argv, cwd, prompt=None, timeout=20):
+            raise dashboard.T3UnavailableError('T3 daemon not reachable')
+
+        self.t3_handler = broken_t3
+        status, headers, body = self.request('GET', '/api/chat/chief')
+        self.assertEqual(status, 503)
+        self.assertSecurityHeaders(headers)
+        self.assertIn('not reachable', json.loads(body)['error'])
+
+        status, _, body = self.post_json('/api/chat/chief', {'message': 'hello'})
+        self.assertEqual(status, 503)
+        self.assertIn('not reachable', json.loads(body)['error'])
+
+        # Thread ID starting with '-' is rejected before reaching T3 CLI (flag injection guard)
+        with closing(sqlite3.connect(dir_path)) as db:
+            db.execute(
+                'INSERT INTO directory VALUES (?,?,?,?)',
+                ('evil', '--help', 'Evil', '2026-12-19T18:06:00+00:00'),
+            )
+            db.commit()
+        calls_before = len(self.t3_calls)
+        status, _, _ = self.request('GET', '/api/chat/evil')
+        self.assertEqual(status, 403)
+        status, _, _ = self.post_json('/api/chat/evil', {'message': 'hi'})
+        self.assertEqual(status, 403)
+        self.assertEqual(len(self.t3_calls), calls_before)
+
+    def test_origin_edge_cases_emphasis_and_404_update_no_side_effect(self):
+        # 404 update on fresh workspace must not create .staff/ or staff.sqlite3
+        status, _, _ = self.post_json(
+            '/api/commitments/update', {'key': 'missing-key', 'status': 'done'}
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse((self.root / '.staff').exists())
+
+        # Mixed emphasis delimiters never emit misnested tags
+        mixed1 = dashboard.render_markdown('***a** b*')
+        self.assertNotIn('<strong><em>a</strong>', mixed1)
+        mixed2 = dashboard.render_markdown('**a *b** c*')
+        self.assertNotIn('<em>b</strong>', mixed2)
+        nested = dashboard.render_markdown('**bold *italic* bold**')
+        self.assertIn('<strong>bold <em>italic</em> bold</strong>', nested)
+
+        # Strict Origin / Sec-Fetch-Site edge cases all return 403 without dropping connection
+        bad_header_sets = [
+            {'Origin': f'http://127.0.0.1:abc'},
+            {'Origin': f'http://127.0.0.1:99999'},
+            {'Origin': f'https://127.0.0.1:{self.port}'},
+            {'Origin': ''},
+            {'Origin': '   '},
+            {'Origin': f'http://evil@127.0.0.1:{self.port}/evil'},
+            {'Origin': 'http://127.0.0.1:0'},
+            {'Sec-Fetch-Site': ''},
+            {'Sec-Fetch-Site': '   '},
+        ]
+        for extra in bad_header_sets:
+            status, headers, _ = self.post_json(
+                '/api/priorities', {'content': 'blocked'}, extra_headers=extra
+            )
+            self.assertEqual(status, 403, f'Expected 403 for {extra}, got {status}')
+            self.assertSecurityHeaders(headers)
 
     def test_readonly_sqlite_behavior(self):
         missing_path = self.root / '.staff/staff.sqlite3'
@@ -502,7 +1018,6 @@ class DashboardTestCase(unittest.TestCase):
                 conn.execute('CREATE TABLE should_fail (x TEXT)')
 
     def test_unreadable_db_and_escaped_event_id(self):
-        # Text event IDs containing HTML must be escaped cleanly.
         db_path = self.root / '.staff/staff.sqlite3'
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(db_path)) as db:
@@ -533,7 +1048,6 @@ class DashboardTestCase(unittest.TestCase):
         self.assertNotIn('<script>alert(7)</script>', body)
         self.assertIn('&lt;script&gt;alert(7)&lt;/script&gt;', body)
 
-        # Unreadable database and unreadable note return structured responses, not dropped connections.
         if os.geteuid() != 0:
             db_path.chmod(0o000)
             self.addCleanup(lambda: db_path.chmod(0o600) if db_path.exists() else None)
