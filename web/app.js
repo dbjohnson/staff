@@ -1283,13 +1283,71 @@
     var chatSendBtn = document.getElementById('chat-send-btn');
 
     var activeRole = chatPanel.dataset.defaultRole || '';
+    var baseTitle = document.title || 'Staff dashboard';
+    var unreadCount = 0;
     var pollTimer = null;
     var tickTimer = null;
     var requestSeq = 0;
     var pendingByRole = {};
     var lastDataByRole = {};
     var lastMsgFingerprint = {};
+    var lastAssistantKeyByRole = {};
     var waitingRoles = {};
+
+    function updateTabBadge() {
+      var hasWaiting = Object.keys(waitingRoles).some(function (r) {
+        return Boolean(waitingRoles[r]);
+      });
+      var showBadge = unreadCount > 0 || hasWaiting;
+      if (unreadCount > 0) {
+        document.title = '(' + unreadCount + ') ' + baseTitle;
+      } else if (hasWaiting) {
+        document.title = '(!) ' + baseTitle;
+      } else {
+        document.title = baseTitle;
+      }
+      var svgLink = document.getElementById('favicon-svg');
+      if (svgLink) {
+        var nextSvg = showBadge ? '/favicon-unread.svg' : '/favicon.svg';
+        if (svgLink.getAttribute('href') !== nextSvg) {
+          svgLink.setAttribute('href', nextSvg);
+        }
+      }
+      var pngLink = document.getElementById('favicon-png');
+      if (pngLink) {
+        var nextPng = showBadge ? '/favicon-unread.png' : '/favicon.png';
+        if (pngLink.getAttribute('href') !== nextPng) {
+          pngLink.setAttribute('href', nextPng);
+        }
+      }
+    }
+
+    function clearUnreadBadge() {
+      if (unreadCount !== 0) {
+        unreadCount = 0;
+        updateTabBadge();
+      }
+    }
+
+    function lastAssistantTurnKey(messages) {
+      if (!messages || !messages.length) return '';
+      var asstCount = 0;
+      var lastAsst = null;
+      for (var i = 0; i < messages.length; i++) {
+        if (messages[i].role === 'assistant') {
+          asstCount += 1;
+          lastAsst = messages[i];
+        }
+      }
+      if (!lastAsst) return '';
+      if (lastAsst.runId !== undefined && lastAsst.runId !== null && String(lastAsst.runId) !== '') {
+        return 'run:' + String(lastAsst.runId);
+      }
+      if (lastAsst.timestamp) {
+        return 'ts:' + String(lastAsst.timestamp) + ':' + String((lastAsst.text || '').slice(0, 64));
+      }
+      return 'idx:' + String(asstCount) + ':' + String((lastAsst.text || '').slice(0, 80));
+    }
 
     function updateWaitingThreadsBanner() {
       var banner = document.getElementById('waiting-threads-box');
@@ -1341,14 +1399,13 @@
 
     function schedulePoll(role, delayMs) {
       stopPolling();
+      var effectiveDelay = (document.hidden && delayMs > 2000)
+        ? Math.max(delayMs, 12000)
+        : delayMs;
       pollTimer = setTimeout(function () {
         if (role !== activeRole) return;
-        if (document.hidden && delayMs > 2000) {
-          schedulePoll(role, delayMs);
-          return;
-        }
         loadChat(role, true);
-      }, delayMs);
+      }, effectiveDelay);
     }
 
     function stopTicker() {
@@ -1639,6 +1696,21 @@
 
         var prevFingerprint = lastMsgFingerprint[role] || '';
         var nextMsgs = data.messages || [];
+        var currentAsstKey = lastAssistantTurnKey(nextMsgs);
+        if (!keepScroll) {
+          lastAssistantKeyByRole[role] = currentAsstKey;
+        } else if (!running || data.waitingForInput) {
+          var hasPrevKey = Object.prototype.hasOwnProperty.call(lastAssistantKeyByRole, role);
+          var prevAsstKey = lastAssistantKeyByRole[role];
+          if (hasPrevKey && currentAsstKey && currentAsstKey !== prevAsstKey) {
+            if (document.hidden || !document.hasFocus()) {
+              unreadCount += 1;
+            }
+          }
+          lastAssistantKeyByRole[role] = currentAsstKey;
+        }
+        updateTabBadge();
+
         var lastMsg = nextMsgs.length ? nextMsgs[nextMsgs.length - 1] : null;
         var nextFingerprint = (
           String(nextMsgs.length) + '|' +
@@ -1689,20 +1761,27 @@
     };
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && activeRole) {
-        loadChat(activeRole, true);
+      if (!document.hidden) {
+        clearUnreadBadge();
+        if (activeRole) {
+          loadChat(activeRole, true);
+        }
       }
     });
     window.addEventListener('focus', function () {
+      clearUnreadBadge();
       if (activeRole) {
         loadChat(activeRole, true);
       }
     });
+    chatPanel.addEventListener('pointerdown', clearUnreadBadge);
+    chatPanel.addEventListener('keydown', clearUnreadBadge);
 
     tabButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         var role = btn.dataset.role || '';
         if (!role) return;
+        clearUnreadBadge();
         activeRole = role;
         tabButtons.forEach(function (b) {
           b.classList.toggle('active', b === btn);
@@ -1713,6 +1792,7 @@
 
     if (chatRefresh) {
       chatRefresh.addEventListener('click', function () {
+        clearUnreadBadge();
         loadChat(activeRole, false);
       });
     }
@@ -1728,6 +1808,7 @@
       chatForm.addEventListener('submit', async function (ev) {
         ev.preventDefault();
         if (!activeRole) return;
+        clearUnreadBadge();
         var role = activeRole;
         var text = chatInput.value.trim();
         if (!text) return;

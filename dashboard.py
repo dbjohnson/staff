@@ -93,6 +93,14 @@ FAVICON_SVG = (
     '</svg>\n'
 ).encode('utf-8')
 
+FAVICON_UNREAD_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
+    '  <rect x="2" y="2" width="60" height="60" rx="15" fill="#16324f" stroke="#2f6699" stroke-width="2.5"/>\n'
+    '  <polygon points="32,11 38.2,24.2 52.8,26.1 42.1,36.2 44.8,50.7 32,43.6 19.2,50.7 21.9,36.2 11.2,26.1 25.8,24.2" fill="#f6c945"/>\n'
+    '  <circle cx="50" cy="14" r="11" fill="#ef4444" stroke="#ffffff" stroke-width="3"/>\n'
+    '</svg>\n'
+).encode('utf-8')
+
 
 def _point_in_polygon(px, py, poly):
     inside = False
@@ -107,7 +115,7 @@ def _point_in_polygon(px, py, poly):
     return inside
 
 
-def _build_favicon_png(size=32):
+def _build_favicon_png(size=32, unread=False):
     star = [
         (32.0, 11.0), (38.2, 24.2), (52.8, 26.1), (42.1, 36.2), (44.8, 50.7),
         (32.0, 43.6), (19.2, 50.7), (21.9, 36.2), (11.2, 26.1), (25.8, 24.2),
@@ -122,6 +130,22 @@ def _build_favicon_png(size=32):
                 for sx in (0.25, 0.75):
                     px = (x + sx) * scale
                     py = (y + sy) * scale
+                    if unread:
+                        bdist = math.hypot(px - 50.0, py - 14.0)
+                        if bdist <= 10.5:
+                            r, g, b, a = 239, 68, 68, 255
+                            r_acc += r
+                            g_acc += g
+                            b_acc += b
+                            a_acc += a
+                            continue
+                        if bdist <= 13.5:
+                            r, g, b, a = 255, 255, 255, 255
+                            r_acc += r
+                            g_acc += g
+                            b_acc += b
+                            a_acc += a
+                            continue
                     dx = max(0.0, abs(px - 32.0) - 15.0)
                     dy = max(0.0, abs(py - 32.0) - 15.0)
                     dist = math.hypot(dx, dy)
@@ -152,7 +176,8 @@ def _build_favicon_png(size=32):
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
 
 
-FAVICON_PNG = _build_favicon_png(32)
+FAVICON_PNG = _build_favicon_png(32, unread=False)
+FAVICON_UNREAD_PNG = _build_favicon_png(32, unread=True)
 FAVICON_ICO = (
     struct.pack('<HHH', 0, 1, 1)
     + struct.pack('<BBBBHHII', 32, 32, 0, 0, 1, 32, len(FAVICON_PNG), 22)
@@ -2224,8 +2249,8 @@ def _html_head(title, read_only=False, csrf_token=''):
         '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'{csrf_meta}'
         f'  <title>{e(title)}</title>\n'
-        '  <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n'
-        '  <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">\n'
+        '  <link id="favicon-svg" rel="icon" type="image/svg+xml" href="/favicon.svg">\n'
+        '  <link id="favicon-png" rel="icon" type="image/png" sizes="32x32" href="/favicon.png">\n'
         '  <link rel="apple-touch-icon" sizes="32x32" href="/favicon.png">\n'
         '  <link rel="stylesheet" href="/style.css">\n'
         '  <script src="/app.js" defer></script>\n'
@@ -3385,8 +3410,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, 'image/svg+xml; charset=utf-8', FAVICON_SVG, head_only=head_only)
             return
 
+        if path == '/favicon-unread.svg':
+            self._send_bytes(200, 'image/svg+xml; charset=utf-8', FAVICON_UNREAD_SVG, head_only=head_only)
+            return
+
         if path == '/favicon.png':
             self._send_bytes(200, 'image/png', FAVICON_PNG, head_only=head_only)
+            return
+
+        if path == '/favicon-unread.png':
+            self._send_bytes(200, 'image/png', FAVICON_UNREAD_PNG, head_only=head_only)
             return
 
         if path == '/favicon.ico':

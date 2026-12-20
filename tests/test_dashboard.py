@@ -201,14 +201,24 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('X-CSRF-Token', j_body)
         self.assertIn('chat-working', j_body)
         self.assertIn('Message received', j_body)
+        self.assertIn('favicon-unread.svg', j_body)
+        self.assertIn('favicon-unread.png', j_body)
+        self.assertIn('updateTabBadge', j_body)
         self.assertIn('staff-pulse', s_body)
 
-        # Favicons (SVG, PNG, ICO) and HTML head links
+        # Favicons (SVG, PNG, ICO, plus unread badge variants) and HTML head links
         svg_status, svg_headers, svg_body = self.request('GET', '/favicon.svg')
         self.assertEqual(svg_status, 200)
         self.assertSecurityHeaders(svg_headers)
         self.assertIn('image/svg+xml', svg_headers['content-type'])
         self.assertIn('<svg', svg_body)
+
+        usvg_status, usvg_headers, usvg_body = self.request('GET', '/favicon-unread.svg')
+        self.assertEqual(usvg_status, 200)
+        self.assertSecurityHeaders(usvg_headers)
+        self.assertIn('image/svg+xml', usvg_headers['content-type'])
+        self.assertIn('<svg', usvg_body)
+        self.assertIn('<circle', usvg_body)
 
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
         try:
@@ -218,6 +228,14 @@ class DashboardTestCase(unittest.TestCase):
             self.assertEqual(png_resp.status, 200)
             self.assertEqual(png_resp.getheader('Content-Type'), 'image/png')
             self.assertTrue(png_bytes.startswith(b'\x89PNG\r\n\x1a\n'))
+
+            conn.request('GET', '/favicon-unread.png')
+            upng_resp = conn.getresponse()
+            upng_bytes = upng_resp.read()
+            self.assertEqual(upng_resp.status, 200)
+            self.assertEqual(upng_resp.getheader('Content-Type'), 'image/png')
+            self.assertTrue(upng_bytes.startswith(b'\x89PNG\r\n\x1a\n'))
+            self.assertNotEqual(png_bytes, upng_bytes)
 
             conn.request('GET', '/favicon.ico')
             ico_resp = conn.getresponse()
@@ -229,6 +247,8 @@ class DashboardTestCase(unittest.TestCase):
             conn.close()
 
         _, _, home_html = self.request('GET', '/')
+        self.assertIn('id="favicon-svg"', home_html)
+        self.assertIn('id="favicon-png"', home_html)
         self.assertIn('href="/favicon.svg"', home_html)
         self.assertIn('href="/favicon.png"', home_html)
 
