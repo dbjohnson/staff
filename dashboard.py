@@ -1123,6 +1123,71 @@ def _format_event_day_and_time(ev):
         return start[:10], start[:10], start
 
 
+def load_calendar_filters(root):
+    """Load optional private .staff/calendar_filters.json rules (symlink-checked)."""
+    staff_dir = check_staff_dir(root)
+    if staff_dir is None:
+        return {}
+    path = staff_dir / 'calendar_filters.json'
+    if path.is_symlink():
+        raise UnsafePathError('Refusing symlinked calendar_filters.json.')
+    if not path.exists():
+        return {}
+    if not path.is_file():
+        raise UnsafePathError('Expected calendar_filters.json to be a regular file.')
+    if path.resolve(strict=True).parent != staff_dir.resolve(strict=True):
+        raise UnsafePathError('Refusing calendar_filters.json outside .staff directory.')
+    try:
+        raw_text, _ = read_text_nofollow(path)
+        parsed = json.loads(raw_text)
+    except (OSError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def should_exclude_calendar_event(ev, filters):
+    """Return True if an event matches any user-configured private calendar filter."""
+    if not filters:
+        return False
+    title = (ev.get('title') or '').strip()
+    title_low = title.casefold()
+    event_id = (ev.get('event_id') or '').strip()
+    cal_id = (ev.get('calendar_id') or '').strip().casefold()
+
+    excl_cals = {str(x).strip().casefold() for x in (filters.get('exclude_calendars') or []) if str(x).strip()}
+    if cal_id and cal_id in excl_cals:
+        return True
+
+    for prefix in (filters.get('exclude_event_id_prefixes') or []):
+        p = str(prefix or '').strip()
+        if p and event_id.startswith(p):
+            return True
+
+    excl_titles = {str(x).strip().casefold() for x in (filters.get('exclude_exact_titles') or []) if str(x).strip()}
+    if title_low and title_low in excl_titles:
+        return True
+
+    for pattern in (filters.get('exclude_title_regex') or []):
+        pat = str(pattern or '').strip()
+        if not pat:
+            continue
+        try:
+            if re.search(pat, title, re.IGNORECASE):
+                return True
+        except re.error:
+            continue
+
+    if filters.get('exclude_zero_duration_solo'):
+        start = (ev.get('start') or '').strip()
+        end = (ev.get('end') or '').strip()
+        attendees = ev.get('attendees') or []
+        location = (ev.get('location') or '').strip()
+        if not ev.get('all_day') and start and end and start == end and not attendees and not location:
+            return True
+
+    return False
+
+
 def load_calendar(root):
     staff_dir = check_staff_dir(root)
     empty = {
@@ -1132,6 +1197,7 @@ def load_calendar(root):
         'window_days': 10,
         'events': [],
         'days': [],
+        'filtered_count': 0,
         'error': None,
     }
     if staff_dir is None:
@@ -1165,10 +1231,15 @@ def load_calendar(root):
         if m.get('event_id'):
             event_to_note[m['event_id']] = m['name']
 
+    filters = load_calendar_filters(root)
     enriched = []
+    filtered_count = 0
     for raw_ev in parsed['events']:
         ev = _normalize_calendar_event(raw_ev)
         if ev is None:
+            continue
+        if should_exclude_calendar_event(ev, filters):
+            filtered_count += 1
             continue
         day_key, day_label, time_label = _format_event_day_and_time(ev)
         ev['day_key'] = day_key
@@ -1193,6 +1264,7 @@ def load_calendar(root):
         'window_days': parsed.get('window_days', 10),
         'events': enriched,
         'days': [days_map[k] for k in sorted(days_map)],
+        'filtered_count': filtered_count,
         'error': None,
     }
 

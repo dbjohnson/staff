@@ -1407,6 +1407,46 @@ class DashboardTestCase(unittest.TestCase):
         self.assertTrue(cache_file.is_file())
         self.assertEqual(cache_file.stat().st_mode & 0o077, 0)
 
+        # Private calendar_filters.json filters recurring IDs, titles, regexes, and 0-min solo tasks
+        cache_file.write_text(
+            json.dumps({
+                'synced_at': '2026-12-20T09:00:00-05:00',
+                'events': [
+                    {'id': 'work-1', 'summary': 'Project Sync', 'start': '2026-12-22T12:00:00-05:00', 'end': '2026-12-22T12:30:00-05:00', 'attendees': ['Alex']},
+                    {'id': 'spouse_series_20261222T201500Z', 'summary': 'Staff meeting', 'start': '2026-12-22T15:15:00-05:00', 'end': '2026-12-22T16:50:00-05:00'},
+                    {'id': 'chore-1', 'summary': 'Take garbage out', 'start': '2026-12-24T17:00:00-05:00', 'end': '2026-12-24T17:00:00-05:00'},
+                    {'id': 'task-0', 'summary': 'Pay water bill', 'start': '2026-12-24T18:00:00-05:00', 'end': '2026-12-24T18:00:00-05:00'},
+                ],
+            }),
+            encoding='utf-8',
+        )
+        filters_file = self.root / '.staff/calendar_filters.json'
+        filters_file.write_text(
+            json.dumps({
+                'exclude_event_id_prefixes': ['spouse_series'],
+                'exclude_exact_titles': ['Staff meeting'],
+                'exclude_title_regex': ['^take\\s+garbage\\s+out\\b'],
+                'exclude_zero_duration_solo': True,
+            }),
+            encoding='utf-8',
+        )
+        status, _, body = self.request('GET', '/api/calendar')
+        self.assertEqual(status, 200)
+        filtered_cal = json.loads(body)
+        self.assertEqual([e['title'] for e in filtered_cal['events']], ['Project Sync'])
+        self.assertEqual(filtered_cal['filtered_count'], 3)
+
+        # Symlinked calendar_filters.json is refused with 403
+        outside_f = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_f.cleanup)
+        ext_f = Path(outside_f.name) / 'f.json'
+        ext_f.write_text('{}', encoding='utf-8')
+        filters_file.unlink()
+        filters_file.symlink_to(ext_f)
+        status, _, _ = self.request('GET', '/api/calendar')
+        self.assertEqual(status, 403)
+        filters_file.unlink()
+
         # Sync error returns 503
         def fail_sync(root, window_days=10):
             raise dashboard.CalendarSyncError('Executor unreachable')
