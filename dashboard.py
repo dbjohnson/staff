@@ -8,6 +8,7 @@ import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,9 +16,11 @@ import secrets
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import urllib.parse
+import zlib
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
@@ -38,11 +41,84 @@ CSP_HEADER = (
     "default-src 'none'; "
     "style-src 'self'; "
     "script-src 'self'; "
-    "img-src 'none'; "
+    "img-src 'self'; "
     "connect-src 'self'; "
     "base-uri 'none'; "
     "form-action 'self'; "
     "frame-ancestors 'none'"
+)
+
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
+    '  <rect x="2" y="2" width="60" height="60" rx="15" fill="#16324f" stroke="#2f6699" stroke-width="2.5"/>\n'
+    '  <polygon points="32,11 38.2,24.2 52.8,26.1 42.1,36.2 44.8,50.7 32,43.6 19.2,50.7 21.9,36.2 11.2,26.1 25.8,24.2" fill="#f6c945"/>\n'
+    '</svg>\n'
+).encode('utf-8')
+
+
+def _point_in_polygon(px, py, poly):
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if (y1 > py) != (y2 > py):
+            x_int = (x2 - x1) * (py - y1) / (y2 - y1) + x1
+            if px < x_int:
+                inside = not inside
+    return inside
+
+
+def _build_favicon_png(size=32):
+    star = [
+        (32.0, 11.0), (38.2, 24.2), (52.8, 26.1), (42.1, 36.2), (44.8, 50.7),
+        (32.0, 43.6), (19.2, 50.7), (21.9, 36.2), (11.2, 26.1), (25.8, 24.2),
+    ]
+    scale = 64.0 / size
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)
+        for x in range(size):
+            r_acc = g_acc = b_acc = a_acc = 0
+            for sy in (0.25, 0.75):
+                for sx in (0.25, 0.75):
+                    px = (x + sx) * scale
+                    py = (y + sy) * scale
+                    dx = max(0.0, abs(px - 32.0) - 15.0)
+                    dy = max(0.0, abs(py - 32.0) - 15.0)
+                    dist = math.hypot(dx, dy)
+                    if dist > 15.0:
+                        continue
+                    if _point_in_polygon(px, py, star):
+                        r, g, b, a = 246, 201, 69, 255
+                    elif dist > 13.0:
+                        r, g, b, a = 47, 102, 153, 255
+                    else:
+                        r, g, b, a = 22, 50, 79, 255
+                    r_acc += r
+                    g_acc += g
+                    b_acc += b
+                    a_acc += a
+            rows.extend((r_acc // 4, g_acc // 4, b_acc // 4, a_acc // 4))
+
+    def chunk(tag, data):
+        return (
+            struct.pack('>I', len(data))
+            + tag
+            + data
+            + struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), 9)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
+
+
+FAVICON_PNG = _build_favicon_png(32)
+FAVICON_ICO = (
+    struct.pack('<HHH', 0, 1, 1)
+    + struct.pack('<BBBBHHII', 32, 32, 0, 0, 1, 32, len(FAVICON_PNG), 22)
+    + FAVICON_PNG
 )
 
 SECURITY_HEADERS = (
@@ -2157,6 +2233,9 @@ def render_page(title, body_html, now_detroit, read_only=False, csrf_token='', s
         '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'{csrf_meta}'
         f'  <title>{e(title)}</title>\n'
+        '  <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n'
+        '  <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">\n'
+        '  <link rel="apple-touch-icon" sizes="32x32" href="/favicon.png">\n'
         '  <link rel="stylesheet" href="/style.css">\n'
         '  <script src="/app.js" defer></script>\n'
         '</head>\n'
@@ -3045,6 +3124,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_bytes(
                 200, 'text/css; charset=utf-8', STYLESHEET.encode('utf-8'), head_only=head_only
             )
+            return
+
+        if path == '/favicon.svg':
+            self._send_bytes(
+                200, 'image/svg+xml; charset=utf-8', FAVICON_SVG, head_only=head_only
+            )
+            return
+
+        if path == '/favicon.png':
+            self._send_bytes(200, 'image/png', FAVICON_PNG, head_only=head_only)
+            return
+
+        if path == '/favicon.ico':
+            self._send_bytes(200, 'image/x-icon', FAVICON_ICO, head_only=head_only)
             return
 
         if path == '/app.js':

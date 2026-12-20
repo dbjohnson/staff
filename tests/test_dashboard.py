@@ -187,6 +187,35 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('application/javascript', j_headers['content-type'])
         self.assertIn('X-CSRF-Token', j_body)
 
+        # Favicons (SVG, PNG, ICO) and HTML head links
+        svg_status, svg_headers, svg_body = self.request('GET', '/favicon.svg')
+        self.assertEqual(svg_status, 200)
+        self.assertSecurityHeaders(svg_headers)
+        self.assertIn('image/svg+xml', svg_headers['content-type'])
+        self.assertIn('<svg', svg_body)
+
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        try:
+            conn.request('GET', '/favicon.png')
+            png_resp = conn.getresponse()
+            png_bytes = png_resp.read()
+            self.assertEqual(png_resp.status, 200)
+            self.assertEqual(png_resp.getheader('Content-Type'), 'image/png')
+            self.assertTrue(png_bytes.startswith(b'\x89PNG\r\n\x1a\n'))
+
+            conn.request('GET', '/favicon.ico')
+            ico_resp = conn.getresponse()
+            ico_bytes = ico_resp.read()
+            self.assertEqual(ico_resp.status, 200)
+            self.assertEqual(ico_resp.getheader('Content-Type'), 'image/x-icon')
+            self.assertTrue(ico_bytes.startswith(b'\x00\x00\x01\x00'))
+        finally:
+            conn.close()
+
+        _, _, home_html = self.request('GET', '/')
+        self.assertIn('href="/favicon.svg"', home_html)
+        self.assertIn('href="/favicon.png"', home_html)
+
     def test_commitments_and_item_history(self):
         today = datetime.now(TZ).date()
         yesterday = (today - timedelta(days=1)).isoformat()
