@@ -633,6 +633,36 @@ textarea.md-editor {
 .chat-msg.role-user {
   background: var(--accent-soft);
 }
+.chat-msg.chat-working {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: var(--surface-alt);
+  border-style: dashed;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+  flex-shrink: 0;
+  animation: staff-pulse 1.2s ease-in-out infinite;
+}
+.badge.is-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+@keyframes staff-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot { animation: none; }
+}
 .chat-msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -932,7 +962,10 @@ APP_JS = """\
 
     var activeRole = chatPanel.dataset.defaultRole || '';
     var pollTimer = null;
+    var tickTimer = null;
     var requestSeq = 0;
+    var pendingByRole = {};
+    var lastDataByRole = {};
 
     function stopPolling() {
       if (pollTimer !== null) {
@@ -941,9 +974,16 @@ APP_JS = """\
       }
     }
 
+    function stopTicker() {
+      if (tickTimer !== null) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+    }
+
     function statusClass(status) {
-      if (status === 'running' || status === 'queued' || status === 'in_progress' || status === 'streaming') {
-        return 'badge-accent';
+      if (status === 'running' || status === 'queued' || status === 'in_progress' || status === 'streaming' || status === 'sending' || status === 'working') {
+        return 'badge-accent is-running';
       }
       if (status === 'completed' || status === 'idle') {
         return 'badge-ok';
@@ -954,7 +994,24 @@ APP_JS = """\
       return 'badge-neutral';
     }
 
+    function setChatStatusBadge(label, statusKey) {
+      if (!chatStatus) return;
+      var cls = statusClass(statusKey);
+      chatStatus.className = 'badge ' + cls;
+      while (chatStatus.firstChild) {
+        chatStatus.removeChild(chatStatus.firstChild);
+      }
+      if (cls.indexOf('is-running') !== -1) {
+        var dot = document.createElement('span');
+        dot.className = 'pulse-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        chatStatus.appendChild(dot);
+      }
+      chatStatus.appendChild(document.createTextNode(label));
+    }
+
     function isRunningStatus(data) {
+      if (!data) return false;
       var st = (data.status || '').toLowerCase();
       return Boolean(
         data.activeRunId ||
@@ -965,48 +1022,161 @@ APP_JS = """\
       );
     }
 
-    function renderMessages(messages) {
+    function countAssistantMessages(messages) {
+      if (!messages) return 0;
+      var n = 0;
+      for (var i = 0; i < messages.length; i++) {
+        if (messages[i].role === 'assistant') n += 1;
+      }
+      return n;
+    }
+
+    function lastUserTextMatches(messages, text) {
+      if (!messages || !messages.length) return false;
+      for (var i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          return (messages[i].text || '').indexOf(text) !== -1;
+        }
+      }
+      return false;
+    }
+
+    function formatElapsed(sinceMs) {
+      var secs = Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+      if (secs < 60) return secs + 's';
+      var mins = Math.floor(secs / 60);
+      var rem = secs % 60;
+      return mins + 'm ' + (rem < 10 ? '0' : '') + rem + 's';
+    }
+
+    function updateWorkingElapsed() {
+      var el = document.getElementById('chat-working-elapsed');
+      if (!el) {
+        stopTicker();
+        return;
+      }
+      var since = Number(el.dataset.since || '0');
+      if (since > 0) {
+        el.textContent = formatElapsed(since);
+      }
+    }
+
+    function renderMessages(messages, options) {
       if (!chatMessages) return;
+      var opts = options || {};
+      var forceScroll = Boolean(opts.forceScroll);
+      var pending = opts.pending || null;
+      var running = Boolean(opts.running);
+      var roleTitle = opts.title || activeRole || 'Staff';
+
       var wasNearBottom = (
-        chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 60
+        forceScroll ||
+        chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 80
       );
       while (chatMessages.firstChild) {
         chatMessages.removeChild(chatMessages.firstChild);
       }
-      if (!messages || messages.length === 0) {
+
+      var hasServerMsgs = Boolean(messages && messages.length > 0);
+      var showOptimisticUser = Boolean(pending && !lastUserTextMatches(messages, pending.text));
+
+      if (!hasServerMsgs && !showOptimisticUser && !running) {
         var empty = document.createElement('div');
         empty.className = 'empty-state';
         empty.textContent = 'No messages in this thread yet.';
         chatMessages.appendChild(empty);
+        stopTicker();
         return;
       }
-      messages.forEach(function (msg) {
-        var item = document.createElement('article');
-        var roleKey = (msg.role === 'user') ? 'role-user' : 'role-assistant';
-        item.className = 'chat-msg ' + roleKey;
 
-        var head = document.createElement('div');
-        head.className = 'chat-msg-head';
+      if (hasServerMsgs) {
+        messages.forEach(function (msg) {
+          var item = document.createElement('article');
+          var roleKey = (msg.role === 'user') ? 'role-user' : 'role-assistant';
+          item.className = 'chat-msg ' + roleKey;
 
-        var who = document.createElement('strong');
-        who.textContent = msg.role || 'unknown';
-        head.appendChild(who);
+          var head = document.createElement('div');
+          head.className = 'chat-msg-head';
 
-        if (msg.timestamp) {
-          var ts = document.createElement('span');
-          ts.className = 'mono';
-          ts.textContent = msg.timestamp;
-          head.appendChild(ts);
+          var who = document.createElement('strong');
+          who.textContent = msg.role || 'unknown';
+          head.appendChild(who);
+
+          if (msg.timestamp) {
+            var ts = document.createElement('span');
+            ts.className = 'mono';
+            ts.textContent = msg.timestamp;
+            head.appendChild(ts);
+          }
+
+          var body = document.createElement('div');
+          body.className = 'chat-body';
+          body.innerHTML = msg.rendered_html || '';
+
+          item.appendChild(head);
+          item.appendChild(body);
+          chatMessages.appendChild(item);
+        });
+      }
+
+      if (showOptimisticUser) {
+        var optItem = document.createElement('article');
+        optItem.className = 'chat-msg role-user';
+        var optHead = document.createElement('div');
+        optHead.className = 'chat-msg-head';
+        var optWho = document.createElement('strong');
+        optWho.textContent = 'user';
+        optHead.appendChild(optWho);
+        var optTag = document.createElement('span');
+        optTag.className = 'mono';
+        optTag.textContent = pending.sending ? 'Sending...' : 'Received';
+        optHead.appendChild(optTag);
+        var optBody = document.createElement('div');
+        optBody.className = 'chat-body';
+        var optP = document.createElement('p');
+        optP.textContent = pending.text;
+        optBody.appendChild(optP);
+        optItem.appendChild(optHead);
+        optItem.appendChild(optBody);
+        chatMessages.appendChild(optItem);
+      }
+
+      if (running || pending) {
+        var workBox = document.createElement('div');
+        workBox.className = 'chat-msg chat-working';
+        workBox.setAttribute('role', 'status');
+        workBox.setAttribute('aria-live', 'polite');
+
+        var dot = document.createElement('span');
+        dot.className = 'pulse-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        workBox.appendChild(dot);
+
+        var label = document.createElement('span');
+        if (pending && pending.sending) {
+          label.textContent = 'Sending message to ' + roleTitle + '...';
+        } else if (pending) {
+          label.textContent = 'Message received. ' + roleTitle + ' is working on a reply...';
+        } else {
+          label.textContent = roleTitle + ' is working...';
         }
+        workBox.appendChild(label);
 
-        var body = document.createElement('div');
-        body.className = 'chat-body';
-        body.innerHTML = msg.rendered_html || '';
+        var elapsed = document.createElement('span');
+        elapsed.id = 'chat-working-elapsed';
+        elapsed.className = 'mono muted';
+        var startedAt = (pending && pending.startedAt) || opts.runningSince || Date.now();
+        elapsed.dataset.since = String(startedAt);
+        elapsed.textContent = formatElapsed(startedAt);
+        workBox.appendChild(elapsed);
 
-        item.appendChild(head);
-        item.appendChild(body);
-        chatMessages.appendChild(item);
-      });
+        chatMessages.appendChild(workBox);
+        stopTicker();
+        tickTimer = setInterval(updateWorkingElapsed, 1000);
+      } else {
+        stopTicker();
+      }
+
       if (wasNearBottom) {
         chatMessages.scrollTop = chatMessages.scrollHeight;
       }
@@ -1033,8 +1203,38 @@ APP_JS = """\
         if (!resp.ok) {
           throw new Error(data.error || ('Chat load failed with status ' + resp.status));
         }
+
+        var prevData = lastDataByRole[role] || null;
+        var prevRunningSince = (prevData && prevData._runningSince) || null;
+        var running = isRunningStatus(data);
+        var pending = pendingByRole[role] || null;
+
+        if (pending) {
+          var asstCount = countAssistantMessages(data.messages);
+          var hasReply = asstCount > pending.prevAssistantCount || (
+            data.messages && data.messages.length > pending.prevTotalCount &&
+            data.messages[data.messages.length - 1].role === 'assistant'
+          );
+          var agedOut = (Date.now() - pending.startedAt) > 15000;
+          if (!running && (hasReply || agedOut)) {
+            delete pendingByRole[role];
+            pending = null;
+            clearFeedback(chatFeedback);
+          } else if (running) {
+            pending.seenRunning = true;
+          }
+        }
+
+        if (running) {
+          data._runningSince = (pending && pending.startedAt) || prevRunningSince || Date.now();
+        } else {
+          data._runningSince = null;
+        }
+        lastDataByRole[role] = data;
+
+        var title = data.title || role;
         if (chatTitle) {
-          chatTitle.textContent = data.title || role;
+          chatTitle.textContent = title;
         }
         if (chatModel) {
           var parts = [];
@@ -1042,25 +1242,32 @@ APP_JS = """\
           if (data.model) parts.push(data.model);
           chatModel.textContent = parts.length ? parts.join(' / ') : 'Default model';
         }
-        if (chatStatus) {
-          var label = data.waitingForInput ? 'waiting for input' : (data.status || 'unknown');
-          chatStatus.textContent = label;
-          chatStatus.className = 'badge ' + statusClass(data.waitingForInput ? 'waiting' : data.status);
+        if (data.waitingForInput) {
+          setChatStatusBadge('waiting for input', 'waiting');
+        } else if (running || pending) {
+          setChatStatusBadge('working', 'working');
+        } else {
+          setChatStatusBadge(data.status || 'unknown', data.status);
         }
-        renderMessages(data.messages);
-        if (isRunningStatus(data)) {
+
+        renderMessages(data.messages, {
+          forceScroll: !keepScroll,
+          pending: pending,
+          running: running,
+          runningSince: data._runningSince,
+          title: title
+        });
+
+        if (running || pending) {
           stopPolling();
           pollTimer = setTimeout(function () {
             loadChat(role, true);
-          }, 2000);
+          }, 1500);
         }
       } catch (err) {
         if (seq !== requestSeq) return;
         showFeedback(chatFeedback, err.message, true);
-        if (chatStatus) {
-          chatStatus.textContent = 'unavailable';
-          chatStatus.className = 'badge badge-danger';
-        }
+        setChatStatusBadge('unavailable', 'error');
       }
     }
 
@@ -1093,23 +1300,58 @@ APP_JS = """\
       chatForm.addEventListener('submit', async function (ev) {
         ev.preventDefault();
         if (!activeRole) return;
+        var role = activeRole;
         var text = chatInput.value.trim();
         if (!text) return;
         clearFeedback(chatFeedback);
-        if (chatSendBtn) chatSendBtn.disabled = true;
+        if (chatSendBtn) {
+          chatSendBtn.disabled = true;
+          chatSendBtn.textContent = 'Sending...';
+        }
+        var currentData = lastDataByRole[role] || { messages: [] };
+        var title = currentData.title || (chatTitle ? chatTitle.textContent : role) || role;
+        var pending = {
+          text: text,
+          startedAt: Date.now(),
+          sending: true,
+          seenRunning: false,
+          prevAssistantCount: countAssistantMessages(currentData.messages),
+          prevTotalCount: (currentData.messages || []).length
+        };
+        pendingByRole[role] = pending;
+        setChatStatusBadge('sending', 'sending');
+        renderMessages(currentData.messages || [], {
+          forceScroll: true,
+          pending: pending,
+          running: true,
+          title: title
+        });
+
         try {
-          await postJson('/api/chat/' + encodeURIComponent(activeRole), { message: text });
+          await postJson('/api/chat/' + encodeURIComponent(role), { message: text });
           chatInput.value = '';
-          showFeedback(chatFeedback, 'Message sent.', false);
-          loadChat(activeRole, true);
+          pending.sending = false;
+          setChatStatusBadge('working', 'working');
+          showFeedback(chatFeedback, 'Message received. Working on a reply...', false);
+          renderMessages(currentData.messages || [], {
+            forceScroll: true,
+            pending: pending,
+            running: true,
+            title: title
+          });
           stopPolling();
           pollTimer = setTimeout(function () {
-            loadChat(activeRole, true);
-          }, 2000);
+            loadChat(role, true);
+          }, 1200);
         } catch (err) {
+          delete pendingByRole[role];
           showFeedback(chatFeedback, err.message, true);
+          loadChat(role, true);
         } finally {
-          if (chatSendBtn) chatSendBtn.disabled = false;
+          if (chatSendBtn) {
+            chatSendBtn.disabled = false;
+            chatSendBtn.textContent = 'Send message';
+          }
         }
       });
     }

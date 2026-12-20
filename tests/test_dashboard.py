@@ -186,6 +186,9 @@ class DashboardTestCase(unittest.TestCase):
         self.assertSecurityHeaders(j_headers)
         self.assertIn('application/javascript', j_headers['content-type'])
         self.assertIn('X-CSRF-Token', j_body)
+        self.assertIn('chat-working', j_body)
+        self.assertIn('Message received', j_body)
+        self.assertIn('staff-pulse', s_body)
 
         # Favicons (SVG, PNG, ICO) and HTML head links
         svg_status, svg_headers, svg_body = self.request('GET', '/favicon.svg')
