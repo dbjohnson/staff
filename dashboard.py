@@ -1,5 +1,6 @@
 """Local executive cockpit web dashboard for the Staff workspace. Python 3.9+."""
 import argparse
+import base64
 from contextlib import closing
 import csv
 from datetime import date, datetime, timezone
@@ -41,6 +42,9 @@ ALL_STATUSES = ACTIVE_STATUSES + CLOSED_STATUSES
 
 KEY_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
 MAX_POST_BYTES = 2 * 1024 * 1024
+MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_POST_BYTES = 15 * 1024 * 1024
+MAX_CHAT_ATTACHMENTS = 6
 MAX_CHAT_CHARS = 16000
 MAX_FILE_PREVIEW_BYTES = 5 * 1024 * 1024
 MAX_RAW_FILE_BYTES = 50 * 1024 * 1024
@@ -52,18 +56,34 @@ ALLOWED_FILE_EXTENSIONS = {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
+    '.gif': 'image/gif',
     '.svg': 'image/svg+xml',
     '.md': 'text/markdown; charset=utf-8',
     '.csv': 'text/csv; charset=utf-8',
     '.txt': 'text/plain; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
     '.py': 'text/x-python; charset=utf-8',
+    '.css': 'text/plain; charset=utf-8',
+    '.js': 'text/plain; charset=utf-8',
+    '.ts': 'text/plain; charset=utf-8',
+    '.tsx': 'text/plain; charset=utf-8',
+    '.jsx': 'text/plain; charset=utf-8',
+    '.sh': 'text/plain; charset=utf-8',
+    '.toml': 'text/plain; charset=utf-8',
+    '.sql': 'text/plain; charset=utf-8',
     '.log': 'text/plain; charset=utf-8',
     '.yml': 'text/yaml; charset=utf-8',
     '.yaml': 'text/yaml; charset=utf-8',
 }
 
-IMAGE_EXTENSIONS = frozenset(('.png', '.jpg', '.jpeg', '.webp', '.svg'))
+IMAGE_EXTENSIONS = frozenset(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'))
+UPLOAD_EXTENSIONS = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+}
 SENSITIVE_GLOBS = (
     '*.sqlite*',
     '*.db*',
@@ -199,7 +219,9 @@ HR_RE = re.compile(r'^(?:---+|\*\*\*+|___+)\s*$')
 FENCE_RE = re.compile(r'^(`{3,}|~{3,})')
 SCHEME_RE = re.compile(r'^[a-zA-Z][a-zA-Z0-9+.-]*:')
 TABLE_SEP_CELL_RE = re.compile(r'^:?-{1,}:?$')
-ABS_FILE_REF_RE = re.compile(r'^(/[^\s<>"]+?)(?::(\d+(?:-\d+)?))?$')
+ABS_FILE_REF_RE = re.compile(r'^(/[^\s<>"#]+?)(?::(\d+(?:-\d+)?)|#L\d+(?:-L?\d+)?)?$')
+ATTACHED_IMG_LINE_RE = re.compile(r'^\[Attached image "([^"\n]+)" is saved at:\s*([^\]]+)\]\s*$')
+ATTACHED_IMG_HINT_RE = re.compile(r'^\(Inspect the attached image file(?:s)? with your file-reading tool\.\)\s*$')
 
 
 def _load_web_asset(filename):
@@ -551,8 +573,8 @@ def read_text_nofollow(path):
     return data.decode('utf-8', errors='replace'), st
 
 
-def atomic_write_text(directory, filename, content, must_exist=False):
-    """Write UTF-8 content via a 0o600 temp file and os.replace, refusing symlinks."""
+def atomic_write_bytes(directory, filename, data, must_exist=False):
+    """Write raw bytes via a 0o600 temp file and os.replace, refusing symlinks."""
     if directory.is_symlink() or not directory.is_dir():
         raise UnsafePathError(f'Refusing unsafe directory: {directory.name}.')
     target = directory / filename
@@ -572,7 +594,7 @@ def atomic_write_text(directory, filename, content, must_exist=False):
     try:
         with os.fdopen(fd, 'wb') as fh:
             fd = -1
-            fh.write(content.encode('utf-8'))
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp_path, 0o600)
@@ -588,6 +610,135 @@ def atomic_write_text(directory, filename, content, must_exist=False):
             pass
         raise
     return target.stat()
+
+
+def atomic_write_text(directory, filename, content, must_exist=False):
+    """Write UTF-8 content via a 0o600 temp file and os.replace, refusing symlinks."""
+    return atomic_write_bytes(directory, filename, content.encode('utf-8'), must_exist=must_exist)
+
+
+def check_uploads_dir(root):
+    staff_dir = check_staff_dir(root)
+    if staff_dir is None:
+        return None
+    uploads_dir = staff_dir / 'uploads'
+    if uploads_dir.is_symlink():
+        raise UnsafePathError('Refusing symlinked .staff/uploads directory.')
+    if not uploads_dir.exists():
+        return None
+    if not uploads_dir.is_dir():
+        raise UnsafePathError('Expected .staff/uploads to be a directory.')
+    return uploads_dir
+
+
+def ensure_uploads_dir(root):
+    staff_dir = ensure_staff_dir(root)
+    uploads_dir = staff_dir / 'uploads'
+    if uploads_dir.is_symlink():
+        raise UnsafePathError('Refusing symlinked .staff/uploads directory.')
+    if not uploads_dir.exists():
+        uploads_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(uploads_dir, 0o700)
+    if uploads_dir.is_symlink() or not uploads_dir.is_dir():
+        raise UnsafePathError('Refusing unsafe .staff/uploads directory.')
+    return uploads_dir
+
+
+def is_valid_upload_basename(name):
+    if (
+        not isinstance(name, str)
+        or not name
+        or name.startswith('.')
+        or '/' in name
+        or '\\' in name
+        or '\x00' in name
+        or name in ('.', '..')
+        or Path(name).name != name
+    ):
+        return False
+    ext = Path(name).suffix.lower()
+    return ext in UPLOAD_EXTENSIONS and name != ext
+
+
+def resolve_upload_path(root, raw_name):
+    if not raw_name or '/' in raw_name or '\\' in raw_name:
+        raise ValueError('Invalid upload filename.')
+    name = urllib.parse.unquote(raw_name)
+    if not is_valid_upload_basename(name):
+        raise ValueError('Upload filename must be a plain image filename.')
+    uploads_dir = check_uploads_dir(root)
+    if uploads_dir is None:
+        return None
+    candidate = uploads_dir / name
+    if candidate.is_symlink():
+        raise UnsafePathError(f'Refusing symlinked upload: {name}.')
+    if not candidate.exists():
+        return None
+    if not candidate.is_file():
+        raise UnsafePathError(f'Refusing non-regular upload: {name}.')
+    if candidate.resolve(strict=True).parent != uploads_dir.resolve(strict=True):
+        raise UnsafePathError(f'Refusing upload outside .staff/uploads: {name}.')
+    return candidate
+
+
+def _detect_image_type(data):
+    if not data or len(data) < 12:
+        return None
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png', '.png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg', '.jpg'
+    if data.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif', '.gif'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp', '.webp'
+    return None
+
+
+def save_chat_upload(root, payload):
+    raw_b64 = payload.get('data_base64')
+    if not isinstance(raw_b64, str) or not raw_b64.strip():
+        raise ValueError('Missing image data.')
+    b64_str = raw_b64.strip()
+    if b64_str.startswith('data:'):
+        comma = b64_str.find(',')
+        if comma == -1:
+            raise ValueError('Invalid data URL.')
+        b64_str = b64_str[comma + 1:]
+    try:
+        raw_bytes = base64.b64decode(b64_str, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError('Invalid base64 image payload.')
+    if not raw_bytes:
+        raise ValueError('Image is empty.')
+    if len(raw_bytes) > MAX_UPLOAD_IMAGE_BYTES:
+        raise OverflowError('Image exceeds 10 MB limit.')
+
+    detected = _detect_image_type(raw_bytes)
+    if detected is None:
+        raise ValueError('Unsupported image format. Drop a PNG, JPEG, WebP, or GIF image.')
+    mime, ext = detected
+
+    raw_orig = payload.get('filename')
+    orig_clean = _clean_single_line(raw_orig or f'screenshot{ext}', 80) if isinstance(raw_orig, str) else f'screenshot{ext}'
+    orig_clean = orig_clean.replace('"', '').replace('/', '-').replace('\\', '-').strip() or f'screenshot{ext}'
+    stem = Path(orig_clean).stem
+    slug = re.sub(r'[^a-z0-9]+', '-', stem.lower()).strip('-')[:36] or 'screenshot'
+    stamp = datetime.now(TZ).strftime('%Y%m%d-%H%M%S')
+    filename = f'{stamp}-{secrets.token_hex(4)}-{slug}{ext}'
+
+    uploads_dir = ensure_uploads_dir(root)
+    st = atomic_write_bytes(uploads_dir, filename, raw_bytes, must_exist=False)
+    saved_path = (uploads_dir / filename).resolve(strict=True)
+    return {
+        'ok': True,
+        'name': filename,
+        'original_name': orig_clean,
+        'path': str(saved_path),
+        'url': '/api/upload/' + url_seg(filename),
+        'mime': mime,
+        'size': st.st_size,
+    }
 
 
 def is_valid_note_basename(name):
@@ -1938,6 +2089,32 @@ def default_t3_runner(argv, cwd, prompt=None, timeout=20):
         raise T3UnavailableError(f'Invalid JSON from T3: {exc}')
 
 
+def normalize_local_file_target(target):
+    """Convert /abs/path or file:///abs/path (with optional :line or #L10) to a local /abs/path reference."""
+    if not isinstance(target, str):
+        return ''
+    cleaned = target.strip()
+    if not cleaned or '\\' in cleaned or '\x00' in cleaned:
+        return ''
+    low = cleaned.lower()
+    if low.startswith('file:///'):
+        cleaned = cleaned[len('file://'):]
+    elif low.startswith('file://localhost/'):
+        cleaned = cleaned[len('file://localhost'):]
+    if not cleaned.startswith('/') or cleaned.startswith('//'):
+        return ''
+    if '#' in cleaned:
+        path_part, frag = cleaned.split('#', 1)
+        path_part = urllib.parse.unquote(path_part)
+        if '\\' in path_part or '\x00' in path_part:
+            return ''
+        return f'{path_part}#{frag}'
+    unquoted = urllib.parse.unquote(cleaned)
+    if '\\' in unquoted or '\x00' in unquoted:
+        return ''
+    return unquoted
+
+
 def extract_output_files(text, allow_dirs):
     if not allow_dirs or not text:
         return []
@@ -1947,10 +2124,10 @@ def extract_output_files(text, allow_dirs):
         code_text, link_label, link_target = match.groups()
         if code_text is not None or not link_target:
             continue
-        target = link_target.strip()
-        if not target.startswith('/') or target.startswith('//'):
+        local_ref = normalize_local_file_target(link_target)
+        if not local_ref:
             continue
-        m = ABS_FILE_REF_RE.match(target)
+        m = ABS_FILE_REF_RE.match(local_ref)
         if not m:
             continue
         try:
@@ -1969,6 +2146,45 @@ def extract_output_files(text, allow_dirs):
     return found
 
 
+def extract_chat_attachments(text, root):
+    """Separate [Attached image ...] markers from chat text into structured attachments."""
+    if not text:
+        return text, []
+    uploads_dir = None
+    try:
+        u = check_uploads_dir(root)
+        if u is not None:
+            uploads_dir = u.resolve(strict=True)
+    except (UnsafePathError, OSError):
+        uploads_dir = None
+
+    attachments = []
+    kept_lines = []
+    for line in text.splitlines():
+        m = ATTACHED_IMG_LINE_RE.match(line.strip())
+        if m:
+            label = m.group(1).strip()
+            raw_path = m.group(2).strip()
+            entry = {'label': label, 'url': None, 'is_image': False}
+            if uploads_dir is not None and raw_path.startswith('/'):
+                try:
+                    cand = Path(raw_path)
+                    if is_valid_upload_basename(cand.name) and not cand.is_symlink() and cand.exists():
+                        resolved = cand.resolve(strict=True)
+                        if resolved.parent == uploads_dir and resolved.is_file():
+                            entry['url'] = '/api/upload/' + url_seg(resolved.name)
+                            entry['is_image'] = True
+                except (OSError, ValueError):
+                    pass
+            attachments.append(entry)
+            continue
+        if attachments and ATTACHED_IMG_HINT_RE.match(line.strip()):
+            continue
+        kept_lines.append(line)
+    cleaned = '\n'.join(kept_lines).strip()
+    return cleaned, attachments
+
+
 def fetch_chat_thread(root, role, limit, t3_runner, allow_dirs=None):
     bound = lookup_bound_role(root, role)
     tid = bound['thread']
@@ -1983,11 +2199,13 @@ def fetch_chat_thread(root, role, limit, t3_runner, allow_dirs=None):
         if not isinstance(msg, dict):
             continue
         text = str(msg.get('text') or '')
+        display_text, attachments = extract_chat_attachments(text, root)
         entry = {
             'role': str(msg.get('role') or 'unknown'),
             'text': text,
-            'rendered_html': render_markdown(text, root=root, allow_dirs=allow_dirs),
-            'output_files': extract_output_files(text, allow_dirs),
+            'rendered_html': render_markdown(display_text, root=root, allow_dirs=allow_dirs) if display_text else '',
+            'output_files': extract_output_files(display_text, allow_dirs),
+            'attachments': attachments,
         }
         if msg.get('runId') is not None:
             entry['runId'] = msg['runId']
@@ -2008,14 +2226,41 @@ def fetch_chat_thread(root, role, limit, t3_runner, allow_dirs=None):
     }
 
 
-def send_chat_message(root, role, message, t3_runner):
+def send_chat_message(root, role, message, t3_runner, attachments=None):
+    if message is None:
+        message = ''
     if not isinstance(message, str):
         raise ValueError('Message must be text.')
-    if not message.strip() or len(message) > MAX_CHAT_CHARS:
+    att_lines = []
+    if attachments is not None:
+        if not isinstance(attachments, list):
+            raise ValueError('Attachments must be a list.')
+        if len(attachments) > MAX_CHAT_ATTACHMENTS:
+            raise ValueError(f'At most {MAX_CHAT_ATTACHMENTS} images can be attached per message.')
+        for item in attachments:
+            if not isinstance(item, dict):
+                raise ValueError('Invalid attachment entry.')
+            saved_name = item.get('name')
+            resolved = resolve_upload_path(root, saved_name)
+            if resolved is None:
+                raise NotFoundError('Attached image was not found.')
+            raw_orig = item.get('original_name') or saved_name
+            orig_label = _clean_single_line(raw_orig, 80).replace('"', '') or resolved.name
+            att_lines.append(f'[Attached image "{orig_label}" is saved at: {resolved}]')
+
+    body = message.strip()
+    if att_lines:
+        hint = '(Inspect the attached image file with your file-reading tool.)'
+        att_block = '\n'.join(att_lines) + '\n' + hint
+        full_message = f'{body}\n\n{att_block}' if body else att_block
+    else:
+        full_message = message
+
+    if not full_message.strip() or len(full_message) > MAX_CHAT_CHARS:
         raise ValueError(f'Message must be between 1 and {MAX_CHAT_CHARS} characters.')
     bound = lookup_bound_role(root, role)
     tid = bound['thread']
-    result = t3_runner(['send', tid, '-'], cwd=root, prompt=message, timeout=20)
+    result = t3_runner(['send', tid, '-'], cwd=root, prompt=full_message, timeout=20)
     if not isinstance(result, dict):
         result = {}
     return {
@@ -2052,11 +2297,10 @@ def resolve_markdown_note_link(target, root=None):
 
 
 def is_local_file_ref(target):
-    if not target or not target.startswith('/') or target.startswith('//'):
+    local_ref = normalize_local_file_target(target)
+    if not local_ref:
         return False
-    if '\\' in target or '\x00' in target:
-        return False
-    m = ABS_FILE_REF_RE.match(target)
+    m = ABS_FILE_REF_RE.match(local_ref)
     if not m:
         return False
     return '/' in m.group(1)[1:]
@@ -2094,6 +2338,7 @@ def render_inline(text, root=None, allow_dirs=None):
         else:
             target = link_target.strip()
             lower_target = target.lower()
+            local_ref = normalize_local_file_target(target)
             if (lower_target.startswith('http://') or lower_target.startswith('https://')) and not any(
                 ch.isspace() or ch in '<>"' for ch in target
             ):
@@ -2101,32 +2346,32 @@ def render_inline(text, root=None, allow_dirs=None):
                     f'<a href="{e(target)}" rel="noopener noreferrer" target="_blank">'
                     f'{format_emphasis(link_label)}</a>'
                 )
+            elif local_ref and is_local_file_ref(local_ref):
+                m = ABS_FILE_REF_RE.match(local_ref)
+                rendered_link = None
+                if m and allow_dirs:
+                    try:
+                        resolved = validate_allowed_file(m.group(1), allow_dirs)
+                        rstr = str(resolved)
+                        href = '/file?path=' + urllib.parse.quote(rstr, safe='')
+                        rendered_link = (
+                            f'<a class="file-link" href="{e(href)}" '
+                            f'data-preview-path="{e(rstr)}" '
+                            f'data-preview-label="{e(link_label)}" '
+                            f'target="_blank" rel="noopener">{e(link_label)}</a>'
+                        )
+                    except (ValueError, UnsafePathError, NotFoundError):
+                        rendered_link = None
+                if rendered_link is not None:
+                    out.append(rendered_link)
+                else:
+                    out.append(f'<code class="file-ref">{e(link_label)}</code>')
             elif SCHEME_RE.match(target):
                 out.append(format_emphasis(match.group(0)))
             else:
                 note_href = resolve_markdown_note_link(target, root=root)
                 if note_href is not None:
                     out.append(f'<a href="{e(note_href)}">{format_emphasis(link_label)}</a>')
-                elif is_local_file_ref(target):
-                    m = ABS_FILE_REF_RE.match(target)
-                    rendered_link = None
-                    if m and allow_dirs:
-                        try:
-                            resolved = validate_allowed_file(m.group(1), allow_dirs)
-                            rstr = str(resolved)
-                            href = '/file?path=' + urllib.parse.quote(rstr, safe='')
-                            rendered_link = (
-                                f'<a class="file-link" href="{e(href)}" '
-                                f'data-preview-path="{e(rstr)}" '
-                                f'data-preview-label="{e(link_label)}" '
-                                f'target="_blank" rel="noopener">{e(link_label)}</a>'
-                            )
-                        except (ValueError, UnsafePathError, NotFoundError):
-                            rendered_link = None
-                    if rendered_link is not None:
-                        out.append(rendered_link)
-                    else:
-                        out.append(f'<code class="file-ref">{e(link_label)}</code>')
                 else:
                     out.append(format_emphasis(match.group(0)))
         pos = match.end()
@@ -2649,11 +2894,17 @@ def render_chat_pane(directory_rows, read_only=False):
 
     if not read_only:
         composer_html = (
-            '<div class="chat-composer-wrap">'
+            '<div class="chat-composer-wrap" id="chat-dropzone">'
+            '<div id="chat-drop-hint" class="chat-drop-hint hidden">Drop screenshot to attach</div>'
+            '<div id="chat-attachments" class="chat-attachments hidden"></div>'
             '<form id="chat-form" class="chat-composer">'
-            '<textarea id="chat-input" name="message" placeholder="Message selected staff thread (Cmd/Ctrl+Enter to send)..."></textarea>'
+            '<input type="file" id="chat-file-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden">'
+            '<textarea id="chat-input" name="message" placeholder="Message selected staff thread (drop or paste screenshots, Cmd/Ctrl+Enter to send)..."></textarea>'
             '<div class="chat-composer-bar">'
-            '<span class="panel-sub">Cmd/Ctrl+Enter to send</span>'
+            '<div class="chat-composer-tools">'
+            '<button type="button" id="chat-attach-btn" class="btn btn-sm">+ Image</button>'
+            '<span class="panel-sub">Drop or paste screenshots</span>'
+            '</div>'
             '<button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>'
             '</div>'
             '</form>'
@@ -3493,7 +3744,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return False, 'Cross-origin request blocked.'
         return True, None
 
-    def _read_post_payload(self):
+    def _read_post_payload(self, max_bytes=None):
+        limit = MAX_POST_BYTES if max_bytes is None else max_bytes
         raw_len = self.headers.get('Content-Length')
         if raw_len is None:
             return {}
@@ -3503,7 +3755,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise ValueError('Invalid Content-Length header.')
         if length < 0:
             raise ValueError('Invalid Content-Length header.')
-        if length > MAX_POST_BYTES:
+        if length > limit:
             raise OverflowError('Request body too large.')
         raw_bytes = self.rfile.read(length) if length > 0 else b''
         ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
@@ -3770,6 +4022,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {'error': 'Could not read meeting note.'}, head_only=head_only)
             return
 
+        if path.startswith('/api/upload/'):
+            raw_name = path[len('/api/upload/'):]
+            try:
+                resolved = resolve_upload_path(root, raw_name)
+                if resolved is None:
+                    self._send_json(404, {'error': 'Upload not found.'}, head_only=head_only)
+                    return
+                data, _st = read_bytes_nofollow(resolved, max_bytes=MAX_UPLOAD_IMAGE_BYTES)
+                detected = _detect_image_type(data)
+                ctype = detected[0] if detected else UPLOAD_EXTENSIONS.get(resolved.suffix.lower(), 'application/octet-stream')
+                upload_sec = (
+                    ('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'"),
+                    ('X-Content-Type-Options', 'nosniff'),
+                    ('Cache-Control', 'no-store'),
+                    ('Referrer-Policy', 'no-referrer'),
+                    ('X-Frame-Options', 'SAMEORIGIN'),
+                )
+                self._send_bytes(200, ctype, data, head_only=head_only, override_security=upload_sec)
+            except ValueError as exc:
+                self._send_json(400, {'error': str(exc)}, head_only=head_only)
+            except UnsafePathError as exc:
+                self._send_json(403, {'error': str(exc)}, head_only=head_only)
+            except OverflowError as exc:
+                self._send_json(413, {'error': str(exc)}, head_only=head_only)
+            except OSError:
+                self._send_json(500, {'error': 'Could not read uploaded image.'}, head_only=head_only)
+            return
+
         if path.startswith('/api/chat/'):
             raw_role = path[len('/api/chat/'):]
             try:
@@ -3876,6 +4156,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 '/api/calendar/sync',
                 '/api/meetings/save',
                 '/api/markdown/preview',
+                '/api/upload',
             )
             or path.startswith('/api/note/')
             or path.startswith('/api/chat/')
@@ -3890,7 +4171,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            payload = self._read_post_payload()
+            max_body = MAX_UPLOAD_POST_BYTES if path == '/api/upload' else MAX_POST_BYTES
+            payload = self._read_post_payload(max_bytes=max_body)
         except OverflowError as exc:
             self._send_json(413, {'error': str(exc)})
             return
@@ -3952,11 +4234,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
                 return
 
+            if path == '/api/upload':
+                result = save_chat_upload(root, payload)
+                self._send_json(200, result)
+                return
+
             if path.startswith('/api/chat/'):
                 raw_role = path[len('/api/chat/'):]
                 role = validate_route_segment(raw_role, 'role')
                 msg = payload.get('message') if 'message' in payload else payload.get('prompt')
-                result = send_chat_message(root, role, msg, self.server.t3_runner)
+                atts = payload.get('attachments')
+                result = send_chat_message(root, role, msg, self.server.t3_runner, attachments=atts)
                 self._send_json(200, result)
                 return
         except ValueError as exc:

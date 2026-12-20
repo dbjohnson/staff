@@ -1478,8 +1478,15 @@
     var chatForm = document.getElementById('chat-form');
     var chatInput = document.getElementById('chat-input');
     var chatSendBtn = document.getElementById('chat-send-btn');
+    var chatAttachmentsEl = document.getElementById('chat-attachments');
+    var chatFileInput = document.getElementById('chat-file-input');
+    var chatAttachBtn = document.getElementById('chat-attach-btn');
+    var chatDropHint = document.getElementById('chat-drop-hint');
 
     var activeRole = chatPanel.dataset.defaultRole || '';
+    var pendingAttachments = [];
+    var uploadingCount = 0;
+    var dragDepth = 0;
     var pollTimer = null;
     var tickTimer = null;
     var requestSeq = 0;
@@ -1637,14 +1644,123 @@
       return n;
     }
 
-    function lastUserTextMatches(messages, text) {
-      if (!messages || !messages.length) return false;
+    function lastUserTextMatches(messages, pending) {
+      if (!messages || !messages.length || !pending) return false;
+      var needle = pending.matchToken || pending.text || '';
+      if (!needle) return false;
       for (var i = messages.length - 1; i >= 0; i--) {
         if (messages[i].role === 'user') {
-          return (messages[i].text || '').indexOf(text) !== -1;
+          return (messages[i].text || '').indexOf(needle) !== -1;
         }
       }
       return false;
+    }
+
+    function openUploadedImageDrawer(url, label) {
+      if (!slideDrawer) {
+        window.open(url, '_blank', 'noopener');
+        return;
+      }
+      openDrawer(label || 'Image', 'Attached screenshot');
+      addDrawerHeaderLink('Open image', url, true);
+      var img = document.createElement('img');
+      img.className = 'preview-image';
+      img.src = url;
+      img.alt = label || 'Attached screenshot';
+      drawerBody.appendChild(img);
+    }
+
+    function renderAttachmentTray() {
+      if (!chatAttachmentsEl) return;
+      clearChildren(chatAttachmentsEl);
+      if (!pendingAttachments.length && uploadingCount <= 0) {
+        chatAttachmentsEl.classList.add('hidden');
+        return;
+      }
+      chatAttachmentsEl.classList.remove('hidden');
+      pendingAttachments.forEach(function (att, idx) {
+        var chip = document.createElement('div');
+        chip.className = 'chat-att-chip';
+        var img = document.createElement('img');
+        img.src = att.url;
+        img.alt = att.original_name || att.name;
+        chip.appendChild(img);
+        var nameSpan = document.createElement('span');
+        nameSpan.className = 'chat-att-name';
+        nameSpan.textContent = att.original_name || att.name;
+        chip.appendChild(nameSpan);
+        var rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'chat-att-remove';
+        rmBtn.setAttribute('aria-label', 'Remove image');
+        rmBtn.textContent = '×';
+        rmBtn.addEventListener('click', function () {
+          pendingAttachments.splice(idx, 1);
+          renderAttachmentTray();
+        });
+        chip.appendChild(rmBtn);
+        chatAttachmentsEl.appendChild(chip);
+      });
+      if (uploadingCount > 0) {
+        var up = document.createElement('div');
+        up.className = 'chat-att-chip';
+        up.textContent = 'Uploading image' + (uploadingCount > 1 ? 's' : '') + '...';
+        chatAttachmentsEl.appendChild(up);
+      }
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || '')); };
+        reader.onerror = function () { reject(new Error('Could not read dropped file.')); };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleImageFiles(fileList) {
+      if (isReadOnly() || !fileList || !fileList.length) return;
+      var files = Array.prototype.slice.call(fileList).filter(function (f) {
+        if (!f) return false;
+        if (f.type && f.type.indexOf('image/') === 0) return true;
+        return /\.(png|jpe?g|webp|gif)$/i.test(f.name || '');
+      });
+      if (!files.length) {
+        showFeedback(chatFeedback, 'Drop or paste a PNG, JPEG, WebP, or GIF image.', true);
+        return;
+      }
+      clearFeedback(chatFeedback);
+      for (var i = 0; i < files.length; i++) {
+        var file = files[i];
+        if (pendingAttachments.length >= 6) {
+          showFeedback(chatFeedback, 'Up to 6 images can be attached per message.', true);
+          break;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          showFeedback(chatFeedback, (file.name || 'Image') + ' exceeds the 10 MB limit.', true);
+          continue;
+        }
+        uploadingCount += 1;
+        renderAttachmentTray();
+        try {
+          var dataUrl = await readFileAsDataUrl(file);
+          var uploaded = await postJson('/api/upload', {
+            filename: file.name || 'screenshot.png',
+            data_base64: dataUrl
+          });
+          pendingAttachments.push({
+            name: uploaded.name,
+            original_name: uploaded.original_name || file.name || uploaded.name,
+            url: uploaded.url
+          });
+        } catch (err) {
+          showFeedback(chatFeedback, err.message, true);
+        } finally {
+          uploadingCount = Math.max(0, uploadingCount - 1);
+          renderAttachmentTray();
+        }
+      }
+      if (chatInput) chatInput.focus();
     }
 
     function formatElapsed(sinceMs) {
@@ -1682,7 +1798,7 @@
       clearChildren(chatMessages);
 
       var hasServerMsgs = Boolean(messages && messages.length > 0);
-      var showOptimisticUser = Boolean(pending && !lastUserTextMatches(messages, pending.text));
+      var showOptimisticUser = Boolean(pending && !lastUserTextMatches(messages, pending));
 
       if (!hasServerMsgs && !showOptimisticUser && !running) {
         var empty = document.createElement('div');
@@ -1724,7 +1840,40 @@
           body.innerHTML = msg.rendered_html || '';
 
           item.appendChild(head);
-          item.appendChild(body);
+          if (msg.rendered_html) {
+            item.appendChild(body);
+          }
+
+          if (msg.attachments && msg.attachments.length) {
+            var attRow = document.createElement('div');
+            attRow.className = 'chat-msg-attachments';
+            msg.attachments.forEach(function (att) {
+              if (att.is_image && att.url) {
+                var link = document.createElement('a');
+                link.className = 'chat-att-link';
+                link.href = att.url;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.addEventListener('click', function (ev) {
+                  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+                  ev.preventDefault();
+                  openUploadedImageDrawer(att.url, att.label);
+                });
+                var img = document.createElement('img');
+                img.className = 'chat-att-thumb';
+                img.src = att.url;
+                img.alt = att.label || 'Attached screenshot';
+                link.appendChild(img);
+                attRow.appendChild(link);
+              } else {
+                var pill = document.createElement('span');
+                pill.className = 'badge badge-neutral';
+                pill.textContent = 'Attached image: ' + (att.label || 'image');
+                attRow.appendChild(pill);
+              }
+            });
+            item.appendChild(attRow);
+          }
 
           if (msg.output_files && msg.output_files.length) {
             var filesRow = document.createElement('div');
@@ -1761,11 +1910,33 @@
         optHead.appendChild(optTag);
         var optBody = document.createElement('div');
         optBody.className = 'chat-body';
-        var optP = document.createElement('p');
-        optP.textContent = pending.text;
-        optBody.appendChild(optP);
+        if (pending.text) {
+          var optP = document.createElement('p');
+          optP.textContent = pending.text;
+          optBody.appendChild(optP);
+        }
         optItem.appendChild(optHead);
-        optItem.appendChild(optBody);
+        if (pending.text) {
+          optItem.appendChild(optBody);
+        }
+        if (pending.attachments && pending.attachments.length) {
+          var optAtts = document.createElement('div');
+          optAtts.className = 'chat-msg-attachments';
+          pending.attachments.forEach(function (att) {
+            var link = document.createElement('a');
+            link.className = 'chat-att-link';
+            link.href = att.url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            var img = document.createElement('img');
+            img.className = 'chat-att-thumb';
+            img.src = att.url;
+            img.alt = att.original_name || att.name;
+            link.appendChild(img);
+            optAtts.appendChild(link);
+          });
+          optItem.appendChild(optAtts);
+        }
         chatMessages.appendChild(optItem);
       }
 
@@ -1972,6 +2143,80 @@
     }
 
     if (chatForm && chatInput) {
+      if (chatAttachBtn && chatFileInput) {
+        chatAttachBtn.addEventListener('click', function () {
+          chatFileInput.click();
+        });
+        chatFileInput.addEventListener('change', function () {
+          if (chatFileInput.files && chatFileInput.files.length) {
+            handleImageFiles(chatFileInput.files);
+            chatFileInput.value = '';
+          }
+        });
+      }
+
+      function hasDraggedFiles(ev) {
+        var dt = ev.dataTransfer;
+        if (!dt) return false;
+        if (dt.types) {
+          for (var i = 0; i < dt.types.length; i++) {
+            if (dt.types[i] === 'Files') return true;
+          }
+        }
+        return Boolean(dt.files && dt.files.length);
+      }
+
+      chatPanel.addEventListener('dragenter', function (ev) {
+        if (!hasDraggedFiles(ev)) return;
+        ev.preventDefault();
+        dragDepth += 1;
+        chatPanel.classList.add('is-dragover');
+        if (chatDropHint) chatDropHint.classList.remove('hidden');
+      });
+
+      chatPanel.addEventListener('dragover', function (ev) {
+        if (!hasDraggedFiles(ev)) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      });
+
+      chatPanel.addEventListener('dragleave', function (ev) {
+        if (!hasDraggedFiles(ev)) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) {
+          chatPanel.classList.remove('is-dragover');
+          if (chatDropHint) chatDropHint.classList.add('hidden');
+        }
+      });
+
+      chatPanel.addEventListener('drop', function (ev) {
+        if (!hasDraggedFiles(ev)) return;
+        ev.preventDefault();
+        dragDepth = 0;
+        chatPanel.classList.remove('is-dragover');
+        if (chatDropHint) chatDropHint.classList.add('hidden');
+        if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+          handleImageFiles(ev.dataTransfer.files);
+        }
+      });
+
+      chatPanel.addEventListener('paste', function (ev) {
+        var cd = ev.clipboardData;
+        if (!cd || !cd.items) return;
+        var pastedImages = [];
+        for (var i = 0; i < cd.items.length; i++) {
+          var item = cd.items[i];
+          if (item.kind === 'file' && item.type && item.type.indexOf('image/') === 0) {
+            var f = item.getAsFile();
+            if (f) pastedImages.push(f);
+          }
+        }
+        if (pastedImages.length) {
+          ev.preventDefault();
+          handleImageFiles(pastedImages);
+        }
+      });
+
       chatInput.addEventListener('keydown', function (ev) {
         if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
           ev.preventDefault();
@@ -1983,9 +2228,14 @@
         ev.preventDefault();
         if (!activeRole) return;
         clearUnreadBadge();
+        if (uploadingCount > 0) {
+          showFeedback(chatFeedback, 'Wait for image upload to finish before sending.', true);
+          return;
+        }
         var role = activeRole;
         var text = chatInput.value.trim();
-        if (!text) return;
+        var attsToSend = pendingAttachments.slice();
+        if (!text && !attsToSend.length) return;
         clearFeedback(chatFeedback);
         if (chatSendBtn) {
           chatSendBtn.disabled = true;
@@ -1995,6 +2245,8 @@
         var title = currentData.title || (chatTitle ? chatTitle.textContent : role) || role;
         var pending = {
           text: text,
+          attachments: attsToSend,
+          matchToken: text || (attsToSend.length ? attsToSend[0].name : ''),
           startedAt: Date.now(),
           sending: true,
           seenRunning: false,
@@ -2011,8 +2263,16 @@
         });
 
         try {
-          await postJson('/api/chat/' + encodeURIComponent(role), { message: text });
+          var payload = { message: text };
+          if (attsToSend.length) {
+            payload.attachments = attsToSend.map(function (a) {
+              return { name: a.name, original_name: a.original_name };
+            });
+          }
+          await postJson('/api/chat/' + encodeURIComponent(role), payload);
           chatInput.value = '';
+          pendingAttachments = [];
+          renderAttachmentTray();
           pending.sending = false;
           setChatStatusBadge('working', 'working');
           showFeedback(chatFeedback, 'Message received. Working on a reply...', false);

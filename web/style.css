@@ -761,6 +761,67 @@ section.panel, .card {
   border-top: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
+  position: relative;
+}
+.chat-pane.is-dragover .chat-composer-wrap {
+  background: var(--accent-soft);
+  border-top-color: var(--accent-link);
+}
+.chat-drop-hint {
+  margin-bottom: 0.45rem;
+  padding: 0.45rem 0.65rem;
+  border: 1.5px dashed var(--accent-link);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--accent-link);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: center;
+}
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.45rem;
+}
+.chat-att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.2rem 0.35rem 0.2rem 0.22rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  font-size: 0.76rem;
+  max-width: 100%;
+}
+.chat-att-chip img {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.chat-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+.chat-att-remove {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0.1rem 0.22rem;
+  border-radius: 4px;
+}
+.chat-att-remove:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 .chat-composer {
   display: flex;
@@ -778,6 +839,35 @@ section.panel, .card {
   align-items: center;
   justify-content: space-between;
   gap: 0.45rem;
+}
+.chat-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.chat-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+}
+.chat-att-link {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-alt);
+}
+.chat-att-link:hover {
+  border-color: var(--accent-link);
+}
+.chat-att-thumb {
+  display: block;
+  max-width: 240px;
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
 }
 
 /* Badges and buttons */

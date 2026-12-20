@@ -1624,6 +1624,109 @@ class DashboardTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(json.loads(body)['meetings']), 2)
 
+        # Markdown file:/// and /abs/path links (.css, .js, #L lines) render as clickable preview links
+        web_dir = self.root / 'web'
+        web_dir.mkdir(exist_ok=True)
+        css_f = web_dir / 'style.css'
+        js_f = web_dir / 'app.js'
+        css_f.write_text('body { color: #111; }\n', encoding='utf-8')
+        js_f.write_text('console.log(1);\n', encoding='utf-8')
+        md_links = (
+            f'Updated [style.css](file://{css_f}) and '
+            f'[app.js]({js_f}#L1-L5) and [bad.html](file://{self.root}/bad.html).'
+        )
+        rendered_links = dashboard.render_markdown(md_links, root=self.root, allow_dirs=[self.root])
+        self.assertIn('class="file-link"', rendered_links)
+        self.assertIn(f'data-preview-path="{css_f.resolve()}"', rendered_links)
+        self.assertIn(f'data-preview-path="{js_f.resolve()}"', rendered_links)
+        self.assertNotIn('(file://', rendered_links)
+        self.assertIn('<code class="file-ref">bad.html</code>', rendered_links)
+        extracted = dashboard.extract_output_files(md_links, [self.root])
+        self.assertEqual([f['label'] for f in extracted], ['style.css', 'app.js'])
+
+        # Chat image upload, serving, attachment sending, and security checks
+        import base64
+        dir_path = self.root / '.staff/directory.sqlite3'
+        create_directory_db(dir_path)
+        with closing(sqlite3.connect(dir_path)) as db:
+            db.execute(
+                'INSERT INTO directory VALUES (?,?,?,?)',
+                ('chief', 'thr_img', 'Chief of Staff', '2026-12-19T18:00:00+00:00'),
+            )
+            db.commit()
+
+        png_b64 = 'data:image/png;base64,' + base64.b64encode(dashboard.FAVICON_PNG).decode('ascii')
+        status, headers, body = self.post_json(
+            '/api/upload', {'filename': 'Screenshot 1.png', 'data_base64': png_b64}
+        )
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        up = json.loads(body)
+        self.assertTrue(up['ok'])
+        self.assertEqual(up['mime'], 'image/png')
+        self.assertTrue(up['url'].startswith('/api/upload/'))
+        up_file = self.root / '.staff/uploads' / up['name']
+        self.assertTrue(up_file.is_file())
+        self.assertEqual(up_file.stat().st_mode & 0o077, 0)
+
+        # GET /api/upload/<name> returns raw PNG bytes
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        try:
+            conn.request('GET', up['url'])
+            resp = conn.getresponse()
+            raw_img = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader('Content-Type'), 'image/png')
+            self.assertEqual(raw_img, dashboard.FAVICON_PNG)
+        finally:
+            conn.close()
+
+        # Non-image payload rejected with 400; traversal rejected with 400; symlink refused with 403
+        bad_b64 = base64.b64encode(b'not a real image at all').decode('ascii')
+        status, _, _ = self.post_json('/api/upload', {'filename': 'fake.png', 'data_base64': bad_b64})
+        self.assertEqual(status, 400)
+        status, _, _ = self.request('GET', '/api/upload/..%2Fsecret.png')
+        self.assertEqual(status, 400)
+
+        # Sending image-only chat message appends attachment line and fetch_chat_thread parses thumbnail
+        sent_prompts = []
+        def mock_t3_img(argv, cwd, prompt=None, timeout=20):
+            if argv[0] == 'send':
+                sent_prompts.append(prompt)
+                return {'status': 'running'}
+            return {
+                'thread': {'threadId': 'thr_img', 'title': 'Chief', 'status': 'idle'},
+                'messages': [
+                    {'role': 'user', 'text': sent_prompts[-1], 'timestamp': '2026-12-19T23:10:00-05:00'},
+                ],
+            }
+
+        self.t3_handler = mock_t3_img
+        status, _, body = self.post_json(
+            '/api/chat/chief',
+            {'message': '', 'attachments': [{'name': up['name'], 'original_name': 'Screenshot 1.png'}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(sent_prompts), 1)
+        self.assertIn('[Attached image "Screenshot 1.png" is saved at:', sent_prompts[0])
+
+        status, _, body = self.request('GET', '/api/chat/chief')
+        self.assertEqual(status, 200)
+        chat_data = json.loads(body)
+        msg0 = chat_data['messages'][0]
+        self.assertEqual(len(msg0['attachments']), 1)
+        self.assertTrue(msg0['attachments'][0]['is_image'])
+        self.assertEqual(msg0['attachments'][0]['url'], up['url'])
+        self.assertEqual(msg0['rendered_html'], '')
+
+        outside_img_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_img_dir.cleanup)
+        ext_img = Path(outside_img_dir.name) / 'ext.png'
+        ext_img.write_bytes(dashboard.FAVICON_PNG)
+        (self.root / '.staff/uploads/sym.png').symlink_to(ext_img)
+        status, _, _ = self.request('GET', '/api/upload/sym.png')
+        self.assertEqual(status, 403)
+
         # Markdown preview endpoint
         status, _, body = self.post_json('/api/markdown/preview', {'content': '**Preview** <script>x</script>'})
         self.assertEqual(status, 200)
