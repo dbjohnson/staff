@@ -966,12 +966,25 @@ APP_JS = """\
     var requestSeq = 0;
     var pendingByRole = {};
     var lastDataByRole = {};
+    var lastMsgFingerprint = {};
 
     function stopPolling() {
       if (pollTimer !== null) {
         clearTimeout(pollTimer);
         pollTimer = null;
       }
+    }
+
+    function schedulePoll(role, delayMs) {
+      stopPolling();
+      pollTimer = setTimeout(function () {
+        if (role !== activeRole) return;
+        if (document.hidden && delayMs > 2000) {
+          schedulePoll(role, delayMs);
+          return;
+        }
+        loadChat(role, true);
+      }, delayMs);
     }
 
     function stopTicker() {
@@ -1256,26 +1269,49 @@ APP_JS = """\
           setChatStatusBadge(data.status || 'unknown', data.status);
         }
 
-        renderMessages(data.messages, {
-          forceScroll: !keepScroll,
-          pending: pending,
-          running: running,
-          runningSince: data._runningSince,
-          title: title
-        });
+        var prevFingerprint = lastMsgFingerprint[role] || '';
+        var nextMsgs = data.messages || [];
+        var lastMsg = nextMsgs.length ? nextMsgs[nextMsgs.length - 1] : null;
+        var nextFingerprint = (
+          String(nextMsgs.length) + '|' +
+          (lastMsg ? (String(lastMsg.role || '') + ':' + String((lastMsg.text || '').length) + ':' + String(lastMsg.runId || '')) : '') +
+          '|' + String(running) + '|' + String(Boolean(pending))
+        );
+        lastMsgFingerprint[role] = nextFingerprint;
+
+        if (!keepScroll || nextFingerprint !== prevFingerprint) {
+          renderMessages(nextMsgs, {
+            forceScroll: !keepScroll || (nextFingerprint !== prevFingerprint && !running),
+            pending: pending,
+            running: running,
+            runningSince: data._runningSince,
+            title: title
+          });
+        }
 
         if (running || pending) {
-          stopPolling();
-          pollTimer = setTimeout(function () {
-            loadChat(role, true);
-          }, 1500);
+          schedulePoll(role, 1500);
+        } else {
+          schedulePoll(role, 8000);
         }
       } catch (err) {
         if (seq !== requestSeq) return;
         showFeedback(chatFeedback, err.message, true);
         setChatStatusBadge('unavailable', 'error');
+        schedulePoll(role, 10000);
       }
     }
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && activeRole) {
+        loadChat(activeRole, true);
+      }
+    });
+    window.addEventListener('focus', function () {
+      if (activeRole) {
+        loadChat(activeRole, true);
+      }
+    });
 
     tabButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
