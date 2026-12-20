@@ -204,6 +204,79 @@ FAVICON_ICO = (
     + FAVICON_PNG
 )
 
+_APPLE_TOUCH_ICON_PNG = None
+
+
+def _build_apple_touch_icon_png(size=180):
+    """Build a crisp, full-bleed opaque 180x180 PNG for iOS Home Screen (no transparent corners)."""
+    cx, cy = 32.0, 33.2
+    r_out, r_in = 20.5, 8.6
+    star = []
+    for i in range(10):
+        angle = -math.pi / 2.0 + i * (math.pi / 5.0)
+        rad = r_out if i % 2 == 0 else r_in
+        star.append((cx + rad * math.cos(angle), cy + rad * math.sin(angle)))
+    shadow_star = [(px, py + 1.6) for (px, py) in star]
+
+    scale = 64.0 / size
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)
+        t_y = y / float(max(1, size - 1))
+        # Deep navy vertical gradient (#1d3b62 -> #0c1d33)
+        base_r = 29.0 * (1.0 - t_y) + 12.0 * t_y
+        base_g = 59.0 * (1.0 - t_y) + 29.0 * t_y
+        base_b = 98.0 * (1.0 - t_y) + 51.0 * t_y
+        for x in range(size):
+            r_acc = g_acc = b_acc = 0.0
+            for sy in (0.25, 0.75):
+                for sx in (0.25, 0.75):
+                    px = (x + sx) * scale
+                    py = (y + sy) * scale
+                    # Soft radial lift behind emblem
+                    d_center = math.hypot(px - 32.0, py - 30.0)
+                    glow = max(0.0, 1.0 - d_center / 34.0)
+                    glow *= glow
+                    bg_r = min(255.0, base_r + 18.0 * glow)
+                    bg_g = min(255.0, base_g + 28.0 * glow)
+                    bg_b = min(255.0, base_b + 40.0 * glow)
+                    if _point_in_polygon(px, py, star):
+                        # Warm metallic gold gradient (#ffe27a -> #e6ae22)
+                        st = max(0.0, min(1.0, (py - (cy - r_out)) / (2.0 * r_out)))
+                        r = 255.0 * (1.0 - st) + 230.0 * st
+                        g = 226.0 * (1.0 - st) + 174.0 * st
+                        b = 122.0 * (1.0 - st) + 34.0 * st
+                    elif _point_in_polygon(px, py, shadow_star):
+                        r = bg_r * 0.55
+                        g = bg_g * 0.55
+                        b = bg_b * 0.55
+                    else:
+                        r, g, b = bg_r, bg_g, bg_b
+                    r_acc += r
+                    g_acc += g
+                    b_acc += b
+            rows.extend((int(r_acc * 0.25), int(g_acc * 0.25), int(b_acc * 0.25)))
+
+    def chunk(tag, data):
+        return (
+            struct.pack('>I', len(data))
+            + tag
+            + data
+            + struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    # Color type 2 = truecolor RGB (100% opaque, ideal for iOS Home Screen)
+    ihdr = struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), 9)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
+
+
+def get_apple_touch_icon_png():
+    global _APPLE_TOUCH_ICON_PNG
+    if _APPLE_TOUCH_ICON_PNG is None:
+        _APPLE_TOUCH_ICON_PNG = _build_apple_touch_icon_png(180)
+    return _APPLE_TOUCH_ICON_PNG
+
 ICONS = {
     'today': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>',
     'commitments': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m9 12 2 2 4-4"/>',
@@ -2693,9 +2766,12 @@ def _html_head(title, read_only=False, csrf_token=''):
         '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'{csrf_meta}'
         f'  <title>{e(title)}</title>\n'
+        '  <meta name="theme-color" content="#16324f">\n'
+        '  <meta name="apple-mobile-web-app-capable" content="yes">\n'
+        '  <meta name="apple-mobile-web-app-title" content="Staff">\n'
         '  <link id="favicon-svg" rel="icon" type="image/svg+xml" href="/favicon.svg">\n'
         '  <link id="favicon-png" rel="icon" type="image/png" sizes="32x32" href="/favicon.png">\n'
-        '  <link rel="apple-touch-icon" sizes="32x32" href="/favicon.png">\n'
+        '  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">\n'
         '  <link rel="stylesheet" href="/style.css">\n'
         '  <script src="/app.js" defer></script>\n'
         '</head>\n'
@@ -3955,6 +4031,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path == '/favicon.ico':
             self._send_bytes(200, 'image/x-icon', FAVICON_ICO, head_only=head_only)
+            return
+
+        if path in ('/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'):
+            self._send_bytes(200, 'image/png', get_apple_touch_icon_png(), head_only=head_only)
             return
 
         if path == '/file':

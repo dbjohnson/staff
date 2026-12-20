@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -245,6 +246,16 @@ class DashboardTestCase(unittest.TestCase):
             self.assertEqual(ico_resp.status, 200)
             self.assertEqual(ico_resp.getheader('Content-Type'), 'image/x-icon')
             self.assertTrue(ico_bytes.startswith(b'\x00\x00\x01\x00'))
+
+            conn.request('GET', '/apple-touch-icon.png')
+            ati_resp = conn.getresponse()
+            ati_bytes = ati_resp.read()
+            self.assertEqual(ati_resp.status, 200)
+            self.assertEqual(ati_resp.getheader('Content-Type'), 'image/png')
+            self.assertTrue(ati_bytes.startswith(b'\x89PNG\r\n\x1a\n'))
+            # IHDR width/height = 180x180, color type 2 (opaque RGB)
+            w, h, _bd, ctype = struct.unpack('>IIBB', ati_bytes[16:26])
+            self.assertEqual((w, h, ctype), (180, 180, 2))
         finally:
             conn.close()
 
@@ -253,6 +264,7 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('id="favicon-png"', home_html)
         self.assertIn('href="/favicon.svg"', home_html)
         self.assertIn('href="/favicon.png"', home_html)
+        self.assertIn('sizes="180x180" href="/apple-touch-icon.png"', home_html)
 
     def test_commitments_and_item_history(self):
         today = datetime.now(TZ).date()
