@@ -1177,6 +1177,31 @@
       syncCalendar(syncBtn);
       return;
     }
+
+    var summaryCard = ev.target.closest('.js-summary-card');
+    if (summaryCard) {
+      ev.preventDefault();
+      var targetView = summaryCard.dataset.targetView || '';
+      var targetFilter = summaryCard.dataset.targetFilter || '';
+      if (targetView) {
+        activateView(targetView);
+      }
+      if (targetFilter) {
+        setCommitmentFilter(targetFilter);
+      }
+      return;
+    }
+
+    var mobileChatBtn = ev.target.closest('.js-toggle-mobile-chat');
+    if (mobileChatBtn) {
+      ev.preventDefault();
+      if (currentView === 'chat') {
+        activateView(lastWorkspaceView || 'today');
+      } else {
+        activateView('chat');
+      }
+      return;
+    }
   });
 
   // Left-rail action buttons
@@ -1199,11 +1224,13 @@
     var rows = document.querySelectorAll('#commitments-table-body tr[data-bucket]');
     rows.forEach(function (tr) {
       var bucket = tr.dataset.bucket || '';
+      var urgent = tr.dataset.urgent === 'true';
       var hay = (tr.dataset.search || '').toLowerCase();
       var matchesBucket = (
         (activeFilter === 'active' && bucket !== 'closed') ||
         (activeFilter === 'needs_bryan' && bucket === 'needs_bryan') ||
         (activeFilter === 'waiting_external' && bucket === 'waiting_external') ||
+        (activeFilter === 'urgent' && bucket !== 'closed' && urgent) ||
         (activeFilter === 'closed' && bucket === 'closed')
       );
       var matchesSearch = !q || hay.indexOf(q) !== -1;
@@ -1211,13 +1238,20 @@
     });
   }
 
+  function setCommitmentFilter(filterName) {
+    activeFilter = filterName || 'active';
+    filterPills.forEach(function (p) {
+      p.classList.toggle('active', (p.dataset.filter || 'active') === activeFilter);
+    });
+    if (searchInput) {
+      searchInput.value = '';
+    }
+    applyCommitmentFilter();
+  }
+
   filterPills.forEach(function (pill) {
     pill.addEventListener('click', function () {
-      activeFilter = pill.dataset.filter || 'active';
-      filterPills.forEach(function (p) {
-        p.classList.toggle('active', p === pill);
-      });
-      applyCommitmentFilter();
+      setCommitmentFilter(pill.dataset.filter || 'active');
     });
   });
 
@@ -1445,22 +1479,20 @@
         pngLink.setAttribute('href', nextPng);
       }
     }
-    var mobileBadge = document.getElementById('mobile-chat-badge');
-    if (mobileBadge) {
+    ['mobile-chat-badge', 'mobile-chat-fab-badge'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
       if (badgeState.unread > 0) {
-        mobileBadge.textContent = String(badgeState.unread);
-        mobileBadge.classList.remove('hidden');
-        mobileBadge.classList.add('has-unread');
+        el.textContent = String(badgeState.unread);
+        el.classList.remove('hidden');
       } else if (badgeState.waiting) {
-        mobileBadge.textContent = '!';
-        mobileBadge.classList.remove('hidden');
-        mobileBadge.classList.add('has-unread');
+        el.textContent = '!';
+        el.classList.remove('hidden');
       } else {
-        mobileBadge.textContent = '0';
-        mobileBadge.classList.add('hidden');
-        mobileBadge.classList.remove('has-unread');
+        el.textContent = '0';
+        el.classList.add('hidden');
       }
-    }
+    });
   }
 
   // 1-minute-before-meeting reminder monitor

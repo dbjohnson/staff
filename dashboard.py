@@ -3066,9 +3066,12 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         f'{mode_badge_html}'
         '</div>'
         '</div>'
+        '<div class="rail-header-right">'
         '<div class="rail-clock">'
         f'<span class="rail-clock-row">{icon_svg("clock", 13)}<span id="rail-clock-time" class="rail-clock-time tabular">{e(clock_short)}</span></span>'
         '<span class="rail-clock-tz">America/Detroit</span>'
+        '</div>'
+        f'<button type="button" id="mobile-chat-toggle" class="btn btn-primary btn-sm mobile-chat-toggle js-toggle-mobile-chat" data-view="chat" aria-label="Open staff chat">{icon_svg("chat", 15)}<span>Chat</span><span id="mobile-chat-badge" class="mobile-badge hidden">0</span></button>'
         '</div>'
         '</div>'
         '<nav class="rail-nav" role="tablist" aria-label="Workspace views">'
@@ -3077,7 +3080,6 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         f'<button type="button" class="rail-tab" data-view="calendar" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("calendar", 15)}<span>Calendar</span></span><span class="rail-count">{len(cal_data["events"])}</span></button>'
         f'<button type="button" class="rail-tab" data-view="notes" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("notes", 15)}<span>Notes</span></span><span class="rail-count">{len(notes_data["notes"]) + len(meetings_data["meetings"])}</span></button>'
         f'<button type="button" class="rail-tab" data-view="team-jobs" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("team", 15)}<span>Team</span></span><span class="rail-count">{len(dir_data["directory"])}</span></button>'
-        f'<button type="button" class="rail-tab rail-tab-chat" data-view="chat" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("chat", 15)}<span>Chat</span></span><span id="mobile-chat-badge" class="rail-count hidden">0</span></button>'
         '</nav>'
         '</div>'
         f'{rail_actions}'
@@ -3087,10 +3089,10 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     # View 1: Today
     summary_strip = (
         '<div class="summary-strip">'
-        f'<div class="metric-tile"><span class="metric-label">Needs you</span><span class="metric-value">{counts["needs_bryan"]}</span></div>'
-        f'<div class="metric-tile"><span class="metric-label">Waiting on others</span><span class="metric-value">{counts["waiting_external"]}</span></div>'
-        f'<div class="metric-tile"><span class="metric-label">Upcoming meetings</span><span class="metric-value">{len(cal_data["events"])}</span></div>'
-        f'<div class="metric-tile{" alert" if counts["overdue_or_today"] else ""}"><span class="metric-label">Overdue or today</span><span class="metric-value">{counts["overdue_or_today"]}</span></div>'
+        f'<button type="button" class="metric-tile metric-clickable js-summary-card" data-target-view="commitments" data-target-filter="needs_bryan"><span class="metric-label">Needs you</span><span class="metric-value">{counts["needs_bryan"]}</span></button>'
+        f'<button type="button" class="metric-tile metric-clickable js-summary-card" data-target-view="commitments" data-target-filter="waiting_external"><span class="metric-label">Waiting on others</span><span class="metric-value">{counts["waiting_external"]}</span></button>'
+        f'<button type="button" class="metric-tile metric-clickable js-summary-card" data-target-view="calendar"><span class="metric-label">Upcoming meetings</span><span class="metric-value">{len(cal_data["events"])}</span></button>'
+        f'<button type="button" class="metric-tile metric-clickable js-summary-card{" alert" if counts["overdue_or_today"] else ""}" data-target-view="commitments" data-target-filter="urgent"><span class="metric-label">Overdue or today</span><span class="metric-value">{counts["overdue_or_today"]}</span></button>'
         '</div>'
     )
 
@@ -3206,11 +3208,14 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     ):
         for item in bucket_items:
             row_cls = 'clickable-row'
+            is_urgent = False
             if is_active:
                 if 'overdue' in (item.get('due_flag'), item.get('review_flag')):
                     row_cls += ' row-overdue'
+                    is_urgent = True
                 elif 'today' in (item.get('due_flag'), item.get('review_flag')):
                     row_cls += ' row-today'
+                    is_urgent = True
             if not is_active:
                 row_cls += ' hidden'
             key = item['key']
@@ -3232,8 +3237,9 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
                     f'{done_btn}'
                     '</div></td>'
                 )
+            urgent_attr = 'true' if is_urgent else 'false'
             all_table_rows.append(
-                f'<tr class="{row_cls}" data-key="{e(key)}" data-bucket="{bucket_key}" data-search="{e(search_text)}">'
+                f'<tr class="{row_cls}" data-key="{e(key)}" data-bucket="{bucket_key}" data-urgent="{urgent_attr}" data-search="{e(search_text)}">'
                 f'<td class="mono"><a href="{e(link)}">{e(key)}</a></td>'
                 f'<td>{status_cell}</td>'
                 f'<td>{e(item.get("action"))}</td>'
@@ -3298,6 +3304,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         f'<button type="button" class="pill-btn active js-commitment-filter" data-filter="active">All active ({active_total})</button>'
         f'<button type="button" class="pill-btn js-commitment-filter" data-filter="needs_bryan">Needs you ({counts["needs_bryan"]})</button>'
         f'<button type="button" class="pill-btn js-commitment-filter" data-filter="waiting_external">Waiting on others ({counts["waiting_external"]})</button>'
+        f'<button type="button" class="pill-btn js-commitment-filter" data-filter="urgent">Overdue / today ({counts["overdue_or_today"]})</button>'
         f'<button type="button" class="pill-btn js-commitment-filter" data-filter="closed">Closed ({counts["closed"]})</button>'
         '</div>'
         '<input id="commitments-search" class="search-input" type="search" placeholder="Filter by key, action, owner...">'
@@ -3493,6 +3500,12 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '</aside>'
     )
 
+    mobile_fab = (
+        '<button type="button" id="mobile-chat-fab" class="mobile-chat-fab js-toggle-mobile-chat" '
+        f'title="Open staff chat" aria-label="Open staff chat">{icon_svg("chat", 22)}'
+        '<span id="mobile-chat-fab-badge" class="mobile-fab-badge hidden">0</span></button>'
+    )
+
     ro_attr = 'true' if read_only else 'false'
     return (
         _html_head('Staff dashboard', read_only=read_only, csrf_token=csrf_token)
@@ -3510,6 +3523,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         f'{team_jobs_view}\n'
         '</main>\n'
         f'{chat_pane}\n'
+        f'{mobile_fab}\n'
         '</div>\n'
         f'{slide_drawer}\n'
         '</body>\n'

@@ -295,12 +295,35 @@ a.file-link:hover {
   align-items: center;
   gap: 0.32rem;
 }
-.rail-tab-chat {
+.rail-header-right {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.mobile-chat-toggle,
+.mobile-chat-fab {
   display: none;
 }
-#mobile-chat-badge.has-unread {
+.mobile-badge,
+.mobile-fab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 0.32rem;
+  border-radius: 999px;
   background: var(--danger-fg);
   color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-fab-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  border: 2px solid var(--surface);
 }
 .rail-bottom {
   display: flex;
@@ -358,6 +381,23 @@ a.file-link:hover {
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  width: 100%;
+}
+.metric-clickable {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.1s ease;
+}
+.metric-clickable:hover {
+  border-color: var(--accent-link);
+  background: var(--surface-hover);
+  transform: translateY(-1px);
+}
+.metric-clickable:focus-visible {
+  outline: 2px solid var(--accent-link);
+  outline-offset: 2px;
 }
 .metric-label {
   font-size: 0.73rem;
@@ -1450,6 +1490,46 @@ h3.group-title {
     align-items: center;
     gap: 0.45rem;
   }
+  .rail-header-right {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .mobile-chat-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.28rem 0.62rem;
+    font-size: 0.8rem;
+  }
+  .cockpit-shell.chat-active .mobile-chat-toggle {
+    background: var(--accent-soft);
+    color: var(--accent-link);
+    border-color: var(--accent-link);
+  }
+  .mobile-chat-fab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: fixed;
+    right: 1rem;
+    bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    width: 52px;
+    height: 52px;
+    border-radius: 999px;
+    border: none;
+    background: var(--accent);
+    color: #ffffff;
+    box-shadow: var(--shadow-lg);
+    cursor: pointer;
+    z-index: 30;
+  }
+  .mobile-chat-fab:hover {
+    background: var(--accent-link);
+  }
+  .cockpit-shell.chat-active .mobile-chat-fab {
+    display: none;
+  }
   .rail-clock {
     flex-direction: row;
     align-items: center;
@@ -1477,9 +1557,6 @@ h3.group-title {
     padding: 0.36rem 0.65rem;
     font-size: 0.84rem;
   }
-  .rail-tab-chat {
-    display: inline-flex;
-  }
   .rail-bottom {
     flex-direction: row;
     flex-wrap: nowrap;
@@ -1499,7 +1576,7 @@ h3.group-title {
     height: auto;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    padding: 0.75rem 0.85rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.75rem 0.85rem calc(4.75rem + env(safe-area-inset-bottom, 0px));
   }
   .chat-pane {
     display: none;
