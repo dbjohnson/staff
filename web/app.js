@@ -2458,6 +2458,9 @@
       if (chatMessages) {
         chatMessages.scrollTop = chatMessages.scrollHeight;
       }
+      if (chatInput) {
+        chatInput.focus();
+      }
     };
 
     focusChatRoleImpl = function (role, prefillText) {
@@ -2512,6 +2515,9 @@
           b.classList.toggle('active', b === btn);
         });
         loadChat(activeRole, false);
+        if (chatInput) {
+          chatInput.focus();
+        }
       });
     });
 
