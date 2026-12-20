@@ -1,0 +1,1787 @@
+(function () {
+  'use strict';
+
+  function getCsrfToken() {
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') || '' : '';
+  }
+
+  function isReadOnly() {
+    return document.body.dataset.readOnly === 'true';
+  }
+
+  function showFeedback(el, message, isError) {
+    if (!el) return;
+    el.textContent = message;
+    el.classList.remove('hidden', 'feedback-error', 'feedback-ok');
+    el.classList.add(isError ? 'feedback-error' : 'feedback-ok');
+  }
+
+  function clearFeedback(el) {
+    if (!el) return;
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+
+  function clearChildren(el) {
+    if (!el) return;
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
+    }
+  }
+
+  async function getJson(url) {
+    var resp = await fetch(url, { headers: { 'Accept': 'application/json' } });
+    var data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = { error: 'Unexpected server response.' };
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || ('Request failed with status ' + resp.status));
+    }
+    return data;
+  }
+
+  async function postJson(url, payload) {
+    var resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': getCsrfToken()
+      },
+      body: JSON.stringify(payload)
+    });
+    var data = {};
+    try {
+      data = await resp.json();
+    } catch (_err) {
+      data = { error: 'Unexpected server response.' };
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || ('Request failed with status ' + resp.status));
+    }
+    return data;
+  }
+
+  // Live Detroit clock updater in left rail
+  var clockEl = document.getElementById('rail-clock-time');
+  if (clockEl && typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+    var detroitFmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Detroit',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+    setInterval(function () {
+      try {
+        clockEl.textContent = detroitFmt.format(new Date());
+      } catch (_err) {
+        // Ignore if browser lacks tz support
+      }
+    }, 30000);
+  }
+
+  // Left-rail view tabs
+  var railTabs = Array.prototype.slice.call(document.querySelectorAll('.rail-tab'));
+  var viewPanes = Array.prototype.slice.call(document.querySelectorAll('.view-pane'));
+
+  function activateView(viewName) {
+    if (!viewName) return;
+    railTabs.forEach(function (tab) {
+      var active = tab.dataset.view === viewName;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    viewPanes.forEach(function (pane) {
+      pane.classList.toggle('hidden', pane.dataset.view !== viewName);
+    });
+  }
+
+  railTabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      activateView(tab.dataset.view);
+    });
+  });
+
+  // Slide-over drawer infrastructure
+  var drawerBackdrop = document.getElementById('drawer-backdrop');
+  var slideDrawer = document.getElementById('slide-drawer');
+  var drawerTitle = document.getElementById('slide-drawer-title');
+  var drawerSubtitle = document.getElementById('slide-drawer-subtitle');
+  var drawerActions = document.getElementById('slide-drawer-actions');
+  var drawerBody = document.getElementById('slide-drawer-body');
+  var drawerCloseBtn = document.getElementById('slide-drawer-close');
+  var drawerSaveHandler = null;
+
+  function openDrawer(title, subtitle) {
+    if (!slideDrawer || !drawerBackdrop) return;
+    drawerSaveHandler = null;
+    if (drawerTitle) drawerTitle.textContent = title || '';
+    if (drawerSubtitle) drawerSubtitle.textContent = subtitle || '';
+    clearChildren(drawerActions);
+    clearChildren(drawerBody);
+    drawerBackdrop.classList.remove('hidden');
+    slideDrawer.classList.remove('hidden');
+    slideDrawer.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeDrawer() {
+    if (!slideDrawer || !drawerBackdrop) return;
+    drawerSaveHandler = null;
+    drawerBackdrop.classList.add('hidden');
+    slideDrawer.classList.add('hidden');
+    slideDrawer.setAttribute('aria-hidden', 'true');
+  }
+
+  if (drawerCloseBtn) drawerCloseBtn.addEventListener('click', closeDrawer);
+  if (drawerBackdrop) drawerBackdrop.addEventListener('click', closeDrawer);
+
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && slideDrawer && !slideDrawer.classList.contains('hidden')) {
+      closeDrawer();
+    }
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
+      if (drawerSaveHandler && slideDrawer && !slideDrawer.classList.contains('hidden')) {
+        ev.preventDefault();
+        drawerSaveHandler();
+      }
+    }
+  });
+
+  function addDrawerHeaderLink(label, href, newTab) {
+    if (!drawerActions) return;
+    var a = document.createElement('a');
+    a.className = 'btn btn-sm';
+    a.textContent = label;
+    a.href = href;
+    if (newTab) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    } else {
+      a.dataset.fullPage = 'true';
+    }
+    drawerActions.appendChild(a);
+  }
+
+  // 1. File preview drawer
+  async function openFilePreview(filePath, label) {
+    openDrawer(label || filePath, 'Loading file preview...');
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Loading preview...';
+    drawerBody.appendChild(loading);
+    try {
+      var data = await getJson('/api/file?path=' + encodeURIComponent(filePath));
+      if (drawerTitle) drawerTitle.textContent = label || data.name || filePath;
+      if (drawerSubtitle) {
+        drawerSubtitle.textContent = data.path + ' · ' + data.size + ' bytes · ' + (data.modified || '');
+      }
+      clearChildren(drawerActions);
+      addDrawerHeaderLink('Open in new tab', data.raw_url, true);
+      clearChildren(drawerBody);
+
+      if (data.kind === 'pdf') {
+        var frame = document.createElement('iframe');
+        frame.className = 'drawer-pdf-frame';
+        frame.src = data.raw_url;
+        frame.title = data.name || 'PDF preview';
+        drawerBody.appendChild(frame);
+      } else if (data.kind === 'image') {
+        var img = document.createElement('img');
+        img.className = 'drawer-img';
+        img.src = data.raw_url;
+        img.alt = data.name || 'Image preview';
+        drawerBody.appendChild(img);
+      } else if (data.kind === 'markdown') {
+        var mdWrap = document.createElement('div');
+        mdWrap.innerHTML = data.rendered_html || '';
+        drawerBody.appendChild(mdWrap);
+      } else if (data.kind === 'csv') {
+        var meta = document.createElement('p');
+        meta.className = 'panel-sub tabular';
+        meta.textContent = data.truncated
+          ? ('Showing first ' + data.rows.length + ' of ' + data.total_rows + ' rows.')
+          : ('Total rows: ' + data.total_rows);
+        drawerBody.appendChild(meta);
+
+        var wrap = document.createElement('div');
+        wrap.className = 'table-wrap';
+        var tbl = document.createElement('table');
+        if (data.headers && data.headers.length) {
+          var thead = document.createElement('thead');
+          var hr = document.createElement('tr');
+          data.headers.forEach(function (h) {
+            var th = document.createElement('th');
+            th.textContent = h;
+            hr.appendChild(th);
+          });
+          thead.appendChild(hr);
+          tbl.appendChild(thead);
+        }
+        var tbody = document.createElement('tbody');
+        (data.rows || []).forEach(function (row) {
+          var tr = document.createElement('tr');
+          row.forEach(function (cell) {
+            var td = document.createElement('td');
+            td.textContent = cell;
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        drawerBody.appendChild(wrap);
+      } else {
+        var pre = document.createElement('pre');
+        pre.className = 'drawer-code';
+        pre.textContent = data.text || '';
+        drawerBody.appendChild(pre);
+      }
+    } catch (err) {
+      clearChildren(drawerBody);
+      var fb = document.createElement('div');
+      fb.className = 'feedback feedback-error';
+      fb.textContent = err.message;
+      drawerBody.appendChild(fb);
+    }
+  }
+
+  // 2. Private note reader & inline editor drawer
+  async function openNoteDrawer(noteName) {
+    openDrawer(noteName, 'Private note');
+    addDrawerHeaderLink('Open full page', '/note/' + encodeURIComponent(noteName), false);
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Loading note...';
+    drawerBody.appendChild(loading);
+    try {
+      var data = await getJson('/api/note/' + encodeURIComponent(noteName));
+      if (drawerSubtitle) {
+        drawerSubtitle.textContent = 'Updated ' + data.modified + ' · ' + data.size + ' bytes';
+      }
+      clearChildren(drawerBody);
+
+      var fb = document.createElement('div');
+      fb.className = 'feedback hidden';
+      drawerBody.appendChild(fb);
+
+      var viewDiv = document.createElement('div');
+      viewDiv.innerHTML = data.rendered_html || '';
+      drawerBody.appendChild(viewDiv);
+
+      if (!isReadOnly()) {
+        var savedContent = data.content || '';
+        var editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-sm';
+        editBtn.textContent = 'Edit';
+        drawerActions.insertBefore(editBtn, drawerActions.firstChild);
+
+        var editorBox = document.createElement('div');
+        editorBox.className = 'hidden';
+
+        var ta = document.createElement('textarea');
+        ta.className = 'md-editor';
+        ta.value = savedContent;
+        editorBox.appendChild(ta);
+
+        var actions = document.createElement('div');
+        actions.className = 'form-actions';
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn btn-primary';
+        saveBtn.textContent = 'Save (Cmd/Ctrl+S)';
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn';
+        cancelBtn.textContent = 'Cancel';
+        actions.appendChild(saveBtn);
+        actions.appendChild(cancelBtn);
+        editorBox.appendChild(actions);
+        drawerBody.appendChild(editorBox);
+
+        async function doSave() {
+          clearFeedback(fb);
+          saveBtn.disabled = true;
+          try {
+            var res = await postJson('/api/note/' + encodeURIComponent(noteName), {
+              content: ta.value
+            });
+            savedContent = res.content;
+            ta.value = savedContent;
+            viewDiv.innerHTML = res.rendered_html;
+            if (drawerSubtitle) {
+              drawerSubtitle.textContent = 'Updated ' + res.modified + ' · ' + res.size + ' bytes';
+            }
+            editorBox.classList.add('hidden');
+            viewDiv.classList.remove('hidden');
+            editBtn.classList.remove('hidden');
+            drawerSaveHandler = null;
+            showFeedback(fb, 'Note saved.', false);
+          } catch (err) {
+            showFeedback(fb, err.message, true);
+          } finally {
+            saveBtn.disabled = false;
+          }
+        }
+
+        editBtn.addEventListener('click', function () {
+          clearFeedback(fb);
+          ta.value = savedContent;
+          viewDiv.classList.add('hidden');
+          editorBox.classList.remove('hidden');
+          editBtn.classList.add('hidden');
+          drawerSaveHandler = doSave;
+          ta.focus();
+        });
+        cancelBtn.addEventListener('click', function () {
+          clearFeedback(fb);
+          ta.value = savedContent;
+          editorBox.classList.add('hidden');
+          viewDiv.classList.remove('hidden');
+          editBtn.classList.remove('hidden');
+          drawerSaveHandler = null;
+        });
+        saveBtn.addEventListener('click', doSave);
+      }
+    } catch (err) {
+      clearChildren(drawerBody);
+      var errEl = document.createElement('div');
+      errEl.className = 'feedback feedback-error';
+      errEl.textContent = err.message;
+      drawerBody.appendChild(errEl);
+    }
+  }
+
+  // 3. Meeting note editor drawer
+  function renderMeetingEditorIntoDrawer(data) {
+    var noteName = data.name;
+    if (drawerTitle) drawerTitle.textContent = noteName;
+    if (drawerSubtitle) {
+      drawerSubtitle.textContent = 'Meeting note · Updated ' + (data.modified || '') + ' · ' + (data.size || 0) + ' bytes';
+    }
+    clearChildren(drawerActions);
+    clearChildren(drawerBody);
+
+    var fb = document.createElement('div');
+    fb.className = 'feedback hidden';
+    drawerBody.appendChild(fb);
+
+    var modeTabs = document.createElement('div');
+    modeTabs.className = 'mode-tabs';
+    var writeTab = document.createElement('button');
+    writeTab.type = 'button';
+    writeTab.className = 'mode-tab active';
+    writeTab.textContent = 'Write';
+    var previewTab = document.createElement('button');
+    previewTab.type = 'button';
+    previewTab.className = 'mode-tab';
+    previewTab.textContent = 'Preview';
+    modeTabs.appendChild(writeTab);
+    modeTabs.appendChild(previewTab);
+
+    var previewPane = document.createElement('div');
+    previewPane.innerHTML = data.rendered_html || '';
+
+    if (isReadOnly()) {
+      drawerBody.appendChild(previewPane);
+      return;
+    }
+
+    drawerBody.appendChild(modeTabs);
+
+    var writePane = document.createElement('div');
+    var ta = document.createElement('textarea');
+    ta.className = 'md-editor';
+    ta.value = data.content || '';
+    writePane.appendChild(ta);
+
+    var actions = document.createElement('div');
+    actions.className = 'form-actions';
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-primary';
+    saveBtn.textContent = 'Save note (Cmd/Ctrl+S)';
+    actions.appendChild(saveBtn);
+    writePane.appendChild(actions);
+
+    previewPane.classList.add('hidden');
+    drawerBody.appendChild(writePane);
+    drawerBody.appendChild(previewPane);
+
+    async function saveMeetingNote() {
+      clearFeedback(fb);
+      saveBtn.disabled = true;
+      try {
+        var res = await postJson('/api/meetings/save', {
+          name: noteName,
+          content: ta.value
+        });
+        ta.value = res.content;
+        previewPane.innerHTML = res.rendered_html || '';
+        if (drawerSubtitle) {
+          drawerSubtitle.textContent = 'Meeting note · Updated ' + res.modified + ' · ' + res.size + ' bytes';
+        }
+        showFeedback(fb, 'Meeting note saved.', false);
+      } catch (err) {
+        showFeedback(fb, err.message, true);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    }
+
+    drawerSaveHandler = saveMeetingNote;
+    saveBtn.addEventListener('click', saveMeetingNote);
+
+    writeTab.addEventListener('click', function () {
+      writeTab.classList.add('active');
+      previewTab.classList.remove('active');
+      writePane.classList.remove('hidden');
+      previewPane.classList.add('hidden');
+      ta.focus();
+    });
+
+    previewTab.addEventListener('click', async function () {
+      writeTab.classList.remove('active');
+      previewTab.classList.add('active');
+      writePane.classList.add('hidden');
+      previewPane.classList.remove('hidden');
+      try {
+        var res = await postJson('/api/markdown/preview', { content: ta.value });
+        previewPane.innerHTML = res.rendered_html || '';
+      } catch (err) {
+        showFeedback(fb, err.message, true);
+      }
+    });
+
+    ta.focus();
+  }
+
+  async function openMeetingNoteByName(name) {
+    openDrawer(name, 'Loading meeting note...');
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Loading meeting note...';
+    drawerBody.appendChild(loading);
+    try {
+      var data = await getJson('/api/meetings/' + encodeURIComponent(name));
+      renderMeetingEditorIntoDrawer(data);
+    } catch (err) {
+      clearChildren(drawerBody);
+      var fb = document.createElement('div');
+      fb.className = 'feedback feedback-error';
+      fb.textContent = err.message;
+      drawerBody.appendChild(fb);
+    }
+  }
+
+  async function openOrCreateMeetingForEvent(btn) {
+    var existing = btn.dataset.noteName || '';
+    if (existing) {
+      openMeetingNoteByName(existing);
+      return;
+    }
+    if (isReadOnly()) return;
+    var title = btn.dataset.title || 'Meeting';
+    openDrawer(title, 'Creating meeting note...');
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Preparing meeting note...';
+    drawerBody.appendChild(loading);
+    try {
+      var attendees = [];
+      try {
+        attendees = JSON.parse(btn.dataset.attendees || '[]');
+      } catch (_err) {
+        attendees = [];
+      }
+      var data = await postJson('/api/meetings/save', {
+        event_id: btn.dataset.eventId || '',
+        calendar_id: btn.dataset.calendarId || 'primary',
+        title: title,
+        start: btn.dataset.start || '',
+        date: btn.dataset.date || '',
+        attendees: attendees
+      });
+      btn.dataset.noteName = data.name;
+      btn.textContent = 'Open note';
+      renderMeetingEditorIntoDrawer(data);
+    } catch (err) {
+      clearChildren(drawerBody);
+      var fb = document.createElement('div');
+      fb.className = 'feedback feedback-error';
+      fb.textContent = err.message;
+      drawerBody.appendChild(fb);
+    }
+  }
+
+  function openNewMeetingNoteDrawer() {
+    if (isReadOnly()) return;
+    openDrawer('New meeting note', 'Creates a file in memory/private/meetings/');
+    var fb = document.createElement('div');
+    fb.className = 'feedback hidden';
+    drawerBody.appendChild(fb);
+
+    var form = document.createElement('form');
+    var grid = document.createElement('div');
+    grid.className = 'form-grid';
+
+    function makeField(labelText, name, placeholder, required, full) {
+      var wrap = document.createElement('div');
+      wrap.className = 'form-field' + (full ? ' full' : '');
+      var lbl = document.createElement('label');
+      lbl.textContent = labelText;
+      var inp = document.createElement('input');
+      inp.type = 'text';
+      inp.name = name;
+      inp.placeholder = placeholder || '';
+      if (required) inp.required = true;
+      wrap.appendChild(lbl);
+      wrap.appendChild(inp);
+      grid.appendChild(wrap);
+      return inp;
+    }
+
+    var titleInp = makeField('Meeting title', 'title', 'Weekly sync', true, true);
+    var dateInp = makeField('Date', 'date', 'YYYY-MM-DD (blank for today)', false, false);
+    var attendeesInp = makeField('Attendees', 'attendees', 'Comma-separated names', false, false);
+    form.appendChild(grid);
+
+    var actions = document.createElement('div');
+    actions.className = 'form-actions';
+    var submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.className = 'btn btn-primary';
+    submitBtn.textContent = 'Create meeting note';
+    actions.appendChild(submitBtn);
+    form.appendChild(actions);
+    drawerBody.appendChild(form);
+
+    form.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      clearFeedback(fb);
+      submitBtn.disabled = true;
+      try {
+        var att = attendeesInp.value
+          .split(',')
+          .map(function (s) { return s.trim(); })
+          .filter(Boolean);
+        var data = await postJson('/api/meetings/save', {
+          title: titleInp.value.trim(),
+          date: dateInp.value.trim(),
+          attendees: att
+        });
+        renderMeetingEditorIntoDrawer(data);
+      } catch (err) {
+        showFeedback(fb, err.message, true);
+        submitBtn.disabled = false;
+      }
+    });
+    titleInp.focus();
+  }
+
+  // 4. Commitment add & edit + audit history drawer
+  function openAddCommitmentDrawer() {
+    if (isReadOnly()) return;
+    openDrawer('Add commitment', 'Writes to .staff/staff.sqlite3 with audit event');
+    var fb = document.createElement('div');
+    fb.className = 'feedback hidden';
+    drawerBody.appendChild(fb);
+
+    var form = document.createElement('form');
+    var grid = document.createElement('div');
+    grid.className = 'form-grid';
+
+    function field(labelText, name, type, placeholder, required, full, options) {
+      var wrap = document.createElement('div');
+      wrap.className = 'form-field' + (full ? ' full' : '');
+      var lbl = document.createElement('label');
+      lbl.textContent = labelText;
+      var ctrl;
+      if (type === 'select') {
+        ctrl = document.createElement('select');
+        options.forEach(function (optVal) {
+          var o = document.createElement('option');
+          o.value = optVal;
+          o.textContent = optVal;
+          ctrl.appendChild(o);
+        });
+      } else {
+        ctrl = document.createElement('input');
+        ctrl.type = 'text';
+        ctrl.placeholder = placeholder || '';
+      }
+      ctrl.name = name;
+      if (required) ctrl.required = true;
+      wrap.appendChild(lbl);
+      wrap.appendChild(ctrl);
+      grid.appendChild(wrap);
+      return ctrl;
+    }
+
+    var keyInp = field('Key slug', 'key', 'text', 'project-review', true, false);
+    field('Owner', 'owner', 'text', 'Bryan', true, false);
+    field('Status', 'status', 'select', '', false, false, ['open', 'decision', 'waiting']);
+    field('Action', 'action', 'text', 'Describe the commitment', true, true);
+    field('Confirmed due', 'due', 'text', 'YYYY-MM-DD', false, false);
+    field('Internal review', 'review_on', 'text', 'YYYY-MM-DD', false, false);
+    field('Source', 'source', 'text', 'meeting note', true, false);
+    form.appendChild(grid);
+
+    var actions = document.createElement('div');
+    actions.className = 'form-actions';
+    var submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.className = 'btn btn-primary';
+    submitBtn.textContent = 'Add commitment';
+    actions.appendChild(submitBtn);
+    form.appendChild(actions);
+    drawerBody.appendChild(form);
+
+    form.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      clearFeedback(fb);
+      submitBtn.disabled = true;
+      try {
+        var fd = new FormData(form);
+        await postJson('/api/commitments/add', {
+          key: fd.get('key') || '',
+          action: fd.get('action') || '',
+          owner: fd.get('owner') || '',
+          status: fd.get('status') || 'open',
+          due: fd.get('due') || '',
+          review_on: fd.get('review_on') || '',
+          source: fd.get('source') || ''
+        });
+        window.location.reload();
+      } catch (err) {
+        showFeedback(fb, err.message, true);
+        submitBtn.disabled = false;
+      }
+    });
+    keyInp.focus();
+  }
+
+  async function openCommitmentDrawer(key) {
+    openDrawer(key, 'Commitment details and audit history');
+    addDrawerHeaderLink('Open full page', '/item/' + encodeURIComponent(key), false);
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Loading commitment...';
+    drawerBody.appendChild(loading);
+    try {
+      var data = await getJson('/api/item/' + encodeURIComponent(key));
+      var item = data.item;
+      var events = data.events || [];
+      clearChildren(drawerBody);
+
+      var fb = document.createElement('div');
+      fb.className = 'feedback hidden';
+      drawerBody.appendChild(fb);
+
+      if (item && !isReadOnly()) {
+        var form = document.createElement('form');
+        var grid = document.createElement('div');
+        grid.className = 'form-grid';
+
+        function field(labelText, name, val, type, full, options) {
+          var wrap = document.createElement('div');
+          wrap.className = 'form-field' + (full ? ' full' : '');
+          var lbl = document.createElement('label');
+          lbl.textContent = labelText;
+          var ctrl;
+          if (type === 'select') {
+            ctrl = document.createElement('select');
+            options.forEach(function (optVal) {
+              var o = document.createElement('option');
+              o.value = optVal;
+              o.textContent = optVal;
+              if (optVal === val) o.selected = true;
+              ctrl.appendChild(o);
+            });
+          } else {
+            ctrl = document.createElement('input');
+            ctrl.type = 'text';
+            ctrl.value = val || '';
+          }
+          ctrl.name = name;
+          wrap.appendChild(lbl);
+          wrap.appendChild(ctrl);
+          grid.appendChild(wrap);
+          return ctrl;
+        }
+
+        field('Action', 'action', item.action, 'text', true);
+        field('Owner', 'owner', item.owner, 'text', false);
+        field('Status', 'status', item.status, 'select', false, ['decision', 'open', 'waiting', 'done', 'dropped']);
+        field('Confirmed due', 'due', item.due || '', 'text', false);
+        field('Internal review', 'review_on', item.review_on || '', 'text', false);
+        field('Source', 'source', item.source, 'text', false);
+        field('Reason', 'reason', '', 'text', true);
+        form.appendChild(grid);
+
+        var actions = document.createElement('div');
+        actions.className = 'form-actions';
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'submit';
+        saveBtn.className = 'btn btn-primary';
+        saveBtn.textContent = 'Save changes';
+        actions.appendChild(saveBtn);
+
+        if (item.status !== 'done' && item.status !== 'dropped') {
+          var doneBtn = document.createElement('button');
+          doneBtn.type = 'button';
+          doneBtn.className = 'btn';
+          doneBtn.textContent = 'Mark done';
+          doneBtn.addEventListener('click', async function () {
+            doneBtn.disabled = true;
+            try {
+              await postJson('/api/commitments/update', {
+                key: item.key,
+                status: 'done',
+                reason: 'Marked done via dashboard'
+              });
+              window.location.reload();
+            } catch (err) {
+              showFeedback(fb, err.message, true);
+              doneBtn.disabled = false;
+            }
+          });
+          actions.appendChild(doneBtn);
+        }
+        form.appendChild(actions);
+        drawerBody.appendChild(form);
+
+        form.addEventListener('submit', async function (ev) {
+          ev.preventDefault();
+          clearFeedback(fb);
+          saveBtn.disabled = true;
+          try {
+            var fd = new FormData(form);
+            await postJson('/api/commitments/update', {
+              key: item.key,
+              action: fd.get('action') || '',
+              owner: fd.get('owner') || '',
+              status: fd.get('status') || '',
+              due: fd.get('due') || '',
+              review_on: fd.get('review_on') || '',
+              source: fd.get('source') || '',
+              reason: fd.get('reason') || ''
+            });
+            window.location.reload();
+          } catch (err) {
+            showFeedback(fb, err.message, true);
+            saveBtn.disabled = false;
+          }
+        });
+      } else if (item) {
+        var meta = document.createElement('div');
+        meta.className = 'detail-grid';
+        [
+          ['Status', item.status],
+          ['Owner', item.owner],
+          ['Confirmed due', item.due || 'Not set'],
+          ['Internal review', item.review_on || 'Not set'],
+          ['Source', item.source]
+        ].forEach(function (pair) {
+          var box = document.createElement('div');
+          box.className = 'detail-field';
+          var l = document.createElement('div');
+          l.className = 'label';
+          l.textContent = pair[0];
+          var v = document.createElement('div');
+          v.className = 'value';
+          v.textContent = pair[1] || '';
+          box.appendChild(l);
+          box.appendChild(v);
+          meta.appendChild(box);
+        });
+        var actP = document.createElement('p');
+        actP.textContent = item.action || '';
+        drawerBody.appendChild(actP);
+        drawerBody.appendChild(meta);
+      }
+
+      var h = document.createElement('h3');
+      h.className = 'group-title';
+      h.textContent = 'Audit history (' + events.length + ')';
+      drawerBody.appendChild(h);
+
+      if (!events.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'No audit history events recorded.';
+        drawerBody.appendChild(empty);
+      } else {
+        var wrap = document.createElement('div');
+        wrap.className = 'table-wrap';
+        var tbl = document.createElement('table');
+        var thead = document.createElement('thead');
+        var hr = document.createElement('tr');
+        ['Event', 'Reason', 'Status', 'Owner', 'Due', 'Review', 'Updated'].forEach(function (col) {
+          var th = document.createElement('th');
+          th.textContent = col;
+          hr.appendChild(th);
+        });
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+
+        var tbody = document.createElement('tbody');
+        events.forEach(function (ev) {
+          var snap = ev.snapshot || {};
+          var tr = document.createElement('tr');
+          [
+            '#' + ev.id,
+            ev.reason || '',
+            snap.status || '',
+            snap.owner || '',
+            snap.due || 'Not set',
+            snap.review_on || 'Not set',
+            ev.updated_formatted || snap.updated || ''
+          ].forEach(function (val) {
+            var td = document.createElement('td');
+            td.textContent = String(val);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        drawerBody.appendChild(wrap);
+      }
+    } catch (err) {
+      clearChildren(drawerBody);
+      var errEl = document.createElement('div');
+      errEl.className = 'feedback feedback-error';
+      errEl.textContent = err.message;
+      drawerBody.appendChild(errEl);
+    }
+  }
+
+  // 5. Ticket detail drawer
+  async function openJobDrawer(ticket) {
+    openDrawer(ticket, 'Assignment ticket');
+    addDrawerHeaderLink('Open full page', '/job/' + encodeURIComponent(ticket), false);
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Loading ticket...';
+    drawerBody.appendChild(loading);
+    try {
+      var data = await getJson('/api/job/' + encodeURIComponent(ticket));
+      var job = data.job;
+      clearChildren(drawerBody);
+
+      var grid = document.createElement('div');
+      grid.className = 'detail-grid';
+      [
+        ['Role', job.role],
+        ['State', job.state],
+        ['Thread ID', job.thread],
+        ['Run ID', job.run || 'Not set'],
+        ['Updated', data.updated_formatted || job.updated || '']
+      ].forEach(function (pair) {
+        var box = document.createElement('div');
+        box.className = 'detail-field';
+        var l = document.createElement('div');
+        l.className = 'label';
+        l.textContent = pair[0];
+        var v = document.createElement('div');
+        v.className = 'value mono';
+        v.textContent = pair[1] || '';
+        box.appendChild(l);
+        box.appendChild(v);
+        grid.appendChild(box);
+      });
+      drawerBody.appendChild(grid);
+
+      var bh = document.createElement('h3');
+      bh.className = 'group-title';
+      bh.textContent = 'Brief';
+      drawerBody.appendChild(bh);
+
+      var bpre = document.createElement('pre');
+      bpre.className = 'pre-text';
+      bpre.textContent = job.brief || '';
+      drawerBody.appendChild(bpre);
+
+      var rh = document.createElement('h3');
+      rh.className = 'group-title';
+      rh.textContent = 'Reply';
+      drawerBody.appendChild(rh);
+
+      var rbox = document.createElement('div');
+      if (data.reply_html) {
+        rbox.innerHTML = data.reply_html;
+      } else {
+        rbox.className = 'empty-state';
+        rbox.textContent = 'No reply recorded yet.';
+      }
+      drawerBody.appendChild(rbox);
+    } catch (err) {
+      clearChildren(drawerBody);
+      var errEl = document.createElement('div');
+      errEl.className = 'feedback feedback-error';
+      errEl.textContent = err.message;
+      drawerBody.appendChild(errEl);
+    }
+  }
+
+  // Global delegated click handlers (file previews, drawer links, commitment actions, meetings)
+  document.addEventListener('click', function (ev) {
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) {
+      return;
+    }
+
+    var fileLink = ev.target.closest('a.file-link[data-preview-path]');
+    if (fileLink && slideDrawer) {
+      ev.preventDefault();
+      openFilePreview(fileLink.dataset.previewPath, fileLink.dataset.previewLabel || fileLink.textContent);
+      return;
+    }
+
+    var noteLink = ev.target.closest('a[href^="/note/"]');
+    if (noteLink && slideDrawer && noteLink.dataset.fullPage !== 'true') {
+      ev.preventDefault();
+      var rawNote = noteLink.getAttribute('href').slice('/note/'.length);
+      openNoteDrawer(decodeURIComponent(rawNote));
+      return;
+    }
+
+    var itemLink = ev.target.closest('a[href^="/item/"]');
+    if (itemLink && slideDrawer && itemLink.dataset.fullPage !== 'true') {
+      ev.preventDefault();
+      var rawKey = itemLink.getAttribute('href').slice('/item/'.length);
+      openCommitmentDrawer(decodeURIComponent(rawKey));
+      return;
+    }
+
+    var jobLink = ev.target.closest('a[href^="/job/"]');
+    if (jobLink && slideDrawer && jobLink.dataset.fullPage !== 'true') {
+      ev.preventDefault();
+      var rawTicket = jobLink.getAttribute('href').slice('/job/'.length);
+      openJobDrawer(decodeURIComponent(rawTicket));
+      return;
+    }
+
+    var clickableRow = ev.target.closest('tr.clickable-row[data-key]');
+    if (clickableRow && slideDrawer && !ev.target.closest('a, button, input, select, textarea')) {
+      ev.preventDefault();
+      openCommitmentDrawer(clickableRow.dataset.key || '');
+      return;
+    }
+
+    var meetingNoteBtn = ev.target.closest('.js-open-meeting-note');
+    if (meetingNoteBtn && slideDrawer) {
+      ev.preventDefault();
+      openMeetingNoteByName(meetingNoteBtn.dataset.meetingName || '');
+      return;
+    }
+
+    var calNoteBtn = ev.target.closest('.js-calendar-note');
+    if (calNoteBtn && slideDrawer) {
+      ev.preventDefault();
+      openOrCreateMeetingForEvent(calNoteBtn);
+      return;
+    }
+
+    var editBtn = ev.target.closest('.js-edit-commitment');
+    if (editBtn && slideDrawer) {
+      ev.preventDefault();
+      openCommitmentDrawer(editBtn.dataset.key || '');
+      return;
+    }
+
+    var doneBtn = ev.target.closest('.js-mark-done');
+    if (doneBtn) {
+      ev.preventDefault();
+      var key = doneBtn.dataset.key;
+      if (!key) return;
+      doneBtn.disabled = true;
+      postJson('/api/commitments/update', {
+        key: key,
+        status: 'done',
+        reason: 'Marked done via dashboard'
+      }).then(function () {
+        window.location.reload();
+      }).catch(function (err) {
+        doneBtn.disabled = false;
+        var fb = document.getElementById('commitments-feedback');
+        showFeedback(fb, err.message, true);
+      });
+      return;
+    }
+
+    var askBtn = ev.target.closest('.js-ask-chief');
+    if (askBtn) {
+      ev.preventDefault();
+      var cKey = askBtn.dataset.key || '';
+      var cAction = askBtn.dataset.action || '';
+      focusChatRole('chief', 'Regarding commitment ' + cKey + ' (' + cAction + '): ');
+      return;
+    }
+
+    var teamBtn = ev.target.closest('.js-focus-role');
+    if (teamBtn) {
+      ev.preventDefault();
+      focusChatRole(teamBtn.dataset.role || '');
+      return;
+    }
+
+    var syncBtn = ev.target.closest('.js-sync-calendar');
+    if (syncBtn) {
+      ev.preventDefault();
+      syncCalendar(syncBtn);
+      return;
+    }
+  });
+
+  // Left-rail action buttons
+  var railAddCommitment = document.getElementById('rail-add-commitment');
+  if (railAddCommitment) {
+    railAddCommitment.addEventListener('click', openAddCommitmentDrawer);
+  }
+  var railNewMeeting = document.getElementById('rail-new-meeting');
+  if (railNewMeeting) {
+    railNewMeeting.addEventListener('click', openNewMeetingNoteDrawer);
+  }
+
+  // Commitments search + filter pills
+  var filterPills = Array.prototype.slice.call(document.querySelectorAll('.js-commitment-filter'));
+  var searchInput = document.getElementById('commitments-search');
+  var activeFilter = 'active';
+
+  function applyCommitmentFilter() {
+    var q = searchInput ? searchInput.value.trim().toLowerCase() : '';
+    var rows = document.querySelectorAll('#commitments-table-body tr[data-bucket]');
+    rows.forEach(function (tr) {
+      var bucket = tr.dataset.bucket || '';
+      var hay = (tr.dataset.search || '').toLowerCase();
+      var matchesBucket = (
+        (activeFilter === 'active' && bucket !== 'closed') ||
+        (activeFilter === 'needs_bryan' && bucket === 'needs_bryan') ||
+        (activeFilter === 'waiting_external' && bucket === 'waiting_external') ||
+        (activeFilter === 'closed' && bucket === 'closed')
+      );
+      var matchesSearch = !q || hay.indexOf(q) !== -1;
+      tr.classList.toggle('hidden', !(matchesBucket && matchesSearch));
+    });
+  }
+
+  filterPills.forEach(function (pill) {
+    pill.addEventListener('click', function () {
+      activeFilter = pill.dataset.filter || 'active';
+      filterPills.forEach(function (p) {
+        p.classList.toggle('active', p === pill);
+      });
+      applyCommitmentFilter();
+    });
+  });
+
+  if (searchInput) {
+    searchInput.addEventListener('input', applyCommitmentFilter);
+  }
+
+  // Calendar sync handler
+  async function syncCalendar(triggerBtn) {
+    if (isReadOnly()) return;
+    var fb = document.getElementById('calendar-feedback');
+    clearFeedback(fb);
+    var allSyncBtns = Array.prototype.slice.call(document.querySelectorAll('.js-sync-calendar'));
+    allSyncBtns.forEach(function (b) { b.disabled = true; });
+    var origText = triggerBtn.textContent;
+    triggerBtn.textContent = 'Syncing...';
+    try {
+      await postJson('/api/calendar/sync', {});
+      window.location.reload();
+    } catch (err) {
+      showFeedback(fb, err.message, true);
+      allSyncBtns.forEach(function (b) { b.disabled = false; });
+      triggerBtn.textContent = origText;
+    }
+  }
+
+  // Standalone /item/<key> inline edit form
+  var editDrawer = document.getElementById('commitment-edit-drawer');
+  var editForm = document.getElementById('edit-commitment-form');
+  var editCancel = document.getElementById('edit-commitment-cancel');
+  var editFeedback = document.getElementById('edit-commitment-feedback');
+  var editTitle = document.getElementById('edit-commitment-title');
+
+  if (editDrawer && editForm && !slideDrawer) {
+    document.querySelectorAll('.js-edit-commitment').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        clearFeedback(editFeedback);
+        var d = btn.dataset;
+        editForm.elements.key.value = d.key || '';
+        editForm.elements.action.value = d.action || '';
+        editForm.elements.owner.value = d.owner || '';
+        editForm.elements.status.value = d.status || 'open';
+        editForm.elements.due.value = d.due || '';
+        editForm.elements.review_on.value = d.reviewOn || '';
+        editForm.elements.source.value = d.source || '';
+        editForm.elements.reason.value = '';
+        if (editTitle) editTitle.textContent = 'Edit ' + (d.key || '');
+        editDrawer.classList.remove('hidden');
+      });
+    });
+    if (editCancel) {
+      editCancel.addEventListener('click', function () {
+        editDrawer.classList.add('hidden');
+        clearFeedback(editFeedback);
+      });
+    }
+    editForm.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      clearFeedback(editFeedback);
+      var btn = editForm.querySelector('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      try {
+        var fd = new FormData(editForm);
+        await postJson('/api/commitments/update', {
+          key: fd.get('key') || '',
+          action: fd.get('action') || '',
+          owner: fd.get('owner') || '',
+          status: fd.get('status') || '',
+          due: fd.get('due') || '',
+          review_on: fd.get('review_on') || '',
+          source: fd.get('source') || '',
+          reason: fd.get('reason') || ''
+        });
+        window.location.reload();
+      } catch (err) {
+        showFeedback(editFeedback, err.message, true);
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  // Priorities inline editor
+  var prioEditBtn = document.getElementById('priorities-edit-btn');
+  var prioView = document.getElementById('priorities-view');
+  var prioEditor = document.getElementById('priorities-editor');
+  var prioTextarea = document.getElementById('priorities-textarea');
+  var prioSaveBtn = document.getElementById('priorities-save-btn');
+  var prioCancelBtn = document.getElementById('priorities-cancel-btn');
+  var prioFeedback = document.getElementById('priorities-feedback');
+  var prioSaved = prioTextarea ? prioTextarea.value : '';
+
+  if (prioEditBtn && prioView && prioEditor && prioTextarea) {
+    prioEditBtn.addEventListener('click', function () {
+      clearFeedback(prioFeedback);
+      prioTextarea.value = prioSaved;
+      prioView.classList.add('hidden');
+      prioEditor.classList.remove('hidden');
+      prioEditBtn.classList.add('hidden');
+      prioTextarea.focus();
+    });
+    prioCancelBtn.addEventListener('click', function () {
+      clearFeedback(prioFeedback);
+      prioTextarea.value = prioSaved;
+      prioEditor.classList.add('hidden');
+      prioView.classList.remove('hidden');
+      prioEditBtn.classList.remove('hidden');
+    });
+    prioSaveBtn.addEventListener('click', async function () {
+      clearFeedback(prioFeedback);
+      prioSaveBtn.disabled = true;
+      try {
+        var data = await postJson('/api/priorities', { content: prioTextarea.value });
+        prioSaved = data.content;
+        prioTextarea.value = prioSaved;
+        prioView.innerHTML = data.rendered_html;
+        prioEditor.classList.add('hidden');
+        prioView.classList.remove('hidden');
+        prioEditBtn.classList.remove('hidden');
+        showFeedback(prioFeedback, 'Priorities saved.', false);
+      } catch (err) {
+        showFeedback(prioFeedback, err.message, true);
+      } finally {
+        prioSaveBtn.disabled = false;
+      }
+    });
+  }
+
+  // Standalone /note/<name> inline editor
+  var noteEditBtn = document.getElementById('note-edit-btn');
+  var noteView = document.getElementById('note-view');
+  var noteEditor = document.getElementById('note-editor');
+  var noteTextarea = document.getElementById('note-textarea');
+  var noteSaveBtn = document.getElementById('note-save-btn');
+  var noteCancelBtn = document.getElementById('note-cancel-btn');
+  var noteFeedback = document.getElementById('note-feedback');
+  var noteMeta = document.getElementById('note-meta');
+  var noteSaved = noteTextarea ? noteTextarea.value : '';
+
+  if (noteEditBtn && noteView && noteEditor && noteTextarea) {
+    var noteName = noteEditBtn.dataset.noteName || '';
+    noteEditBtn.addEventListener('click', function () {
+      clearFeedback(noteFeedback);
+      noteTextarea.value = noteSaved;
+      noteView.classList.add('hidden');
+      noteEditor.classList.remove('hidden');
+      noteEditBtn.classList.add('hidden');
+      noteTextarea.focus();
+    });
+    noteCancelBtn.addEventListener('click', function () {
+      clearFeedback(noteFeedback);
+      noteTextarea.value = noteSaved;
+      noteEditor.classList.add('hidden');
+      noteView.classList.remove('hidden');
+      noteEditBtn.classList.remove('hidden');
+    });
+    noteSaveBtn.addEventListener('click', async function () {
+      clearFeedback(noteFeedback);
+      noteSaveBtn.disabled = true;
+      try {
+        var data = await postJson('/api/note/' + encodeURIComponent(noteName), {
+          content: noteTextarea.value
+        });
+        noteSaved = data.content;
+        noteTextarea.value = noteSaved;
+        noteView.innerHTML = data.rendered_html;
+        if (noteMeta && data.modified !== undefined) {
+          noteMeta.textContent = 'Updated ' + data.modified + ' · ' + data.size + ' bytes';
+        }
+        noteEditor.classList.add('hidden');
+        noteView.classList.remove('hidden');
+        noteEditBtn.classList.remove('hidden');
+        showFeedback(noteFeedback, 'Note saved.', false);
+      } catch (err) {
+        showFeedback(noteFeedback, err.message, true);
+      } finally {
+        noteSaveBtn.disabled = false;
+      }
+    });
+  }
+
+  // Persistent Right T3-backed Chat Pane
+  var chatPanel = document.getElementById('chat');
+  var focusChatRoleImpl = null;
+
+  function focusChatRole(role, prefillText) {
+    if (focusChatRoleImpl) {
+      focusChatRoleImpl(role, prefillText);
+    }
+  }
+
+  if (chatPanel) {
+    var tabButtons = Array.prototype.slice.call(chatPanel.querySelectorAll('.chat-tab'));
+    var chatTitle = document.getElementById('chat-title');
+    var chatModel = document.getElementById('chat-model');
+    var chatStatus = document.getElementById('chat-status');
+    var chatMessages = document.getElementById('chat-messages');
+    var chatFeedback = document.getElementById('chat-feedback');
+    var chatRefresh = document.getElementById('chat-refresh-btn');
+    var chatForm = document.getElementById('chat-form');
+    var chatInput = document.getElementById('chat-input');
+    var chatSendBtn = document.getElementById('chat-send-btn');
+
+    var activeRole = chatPanel.dataset.defaultRole || '';
+    var pollTimer = null;
+    var tickTimer = null;
+    var requestSeq = 0;
+    var pendingByRole = {};
+    var lastDataByRole = {};
+    var lastMsgFingerprint = {};
+    var waitingRoles = {};
+
+    function updateWaitingThreadsBanner() {
+      var banner = document.getElementById('waiting-threads-box');
+      if (!banner) return;
+      var roles = Object.keys(waitingRoles).filter(function (r) { return waitingRoles[r]; });
+      clearChildren(banner);
+      if (!roles.length) {
+        banner.classList.add('hidden');
+        return;
+      }
+      banner.classList.remove('hidden');
+      roles.forEach(function (r) {
+        var row = document.createElement('div');
+        row.className = 'compact-row row-today';
+        var main = document.createElement('div');
+        main.className = 'compact-main';
+        var l1 = document.createElement('div');
+        l1.className = 'compact-line1';
+        var badge = document.createElement('span');
+        badge.className = 'badge badge-warn';
+        badge.textContent = 'Thread waiting';
+        l1.appendChild(badge);
+        var txt = document.createElement('span');
+        txt.className = 'compact-action';
+        txt.textContent = waitingRoles[r] + ' is waiting for your input';
+        l1.appendChild(txt);
+        main.appendChild(l1);
+        row.appendChild(main);
+
+        var act = document.createElement('div');
+        act.className = 'compact-actions';
+        var openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'btn btn-sm';
+        openBtn.textContent = 'Reply';
+        openBtn.addEventListener('click', function () { focusChatRole(r); });
+        act.appendChild(openBtn);
+        row.appendChild(act);
+        banner.appendChild(row);
+      });
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function schedulePoll(role, delayMs) {
+      stopPolling();
+      pollTimer = setTimeout(function () {
+        if (role !== activeRole) return;
+        if (document.hidden && delayMs > 2000) {
+          schedulePoll(role, delayMs);
+          return;
+        }
+        loadChat(role, true);
+      }, delayMs);
+    }
+
+    function stopTicker() {
+      if (tickTimer !== null) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+    }
+
+    function statusClass(status) {
+      if (status === 'running' || status === 'queued' || status === 'in_progress' || status === 'streaming' || status === 'sending' || status === 'working') {
+        return 'badge-accent is-running';
+      }
+      if (status === 'completed' || status === 'idle') {
+        return 'badge-ok';
+      }
+      if (status === 'waiting' || status === 'error') {
+        return 'badge-warn';
+      }
+      return 'badge-neutral';
+    }
+
+    function setChatStatusBadge(label, statusKey) {
+      if (!chatStatus) return;
+      var cls = statusClass(statusKey);
+      chatStatus.className = 'badge ' + cls;
+      clearChildren(chatStatus);
+      if (cls.indexOf('is-running') !== -1) {
+        var dot = document.createElement('span');
+        dot.className = 'pulse-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        chatStatus.appendChild(dot);
+      }
+      chatStatus.appendChild(document.createTextNode(label));
+    }
+
+    function isRunningStatus(data) {
+      if (!data) return false;
+      var st = (data.status || '').toLowerCase();
+      return Boolean(
+        data.activeRunId ||
+        st === 'running' ||
+        st === 'queued' ||
+        st === 'in_progress' ||
+        st === 'streaming'
+      );
+    }
+
+    function countAssistantMessages(messages) {
+      if (!messages) return 0;
+      var n = 0;
+      for (var i = 0; i < messages.length; i++) {
+        if (messages[i].role === 'assistant') n += 1;
+      }
+      return n;
+    }
+
+    function lastUserTextMatches(messages, text) {
+      if (!messages || !messages.length) return false;
+      for (var i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          return (messages[i].text || '').indexOf(text) !== -1;
+        }
+      }
+      return false;
+    }
+
+    function formatElapsed(sinceMs) {
+      var secs = Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+      if (secs < 60) return secs + 's';
+      var mins = Math.floor(secs / 60);
+      var rem = secs % 60;
+      return mins + 'm ' + (rem < 10 ? '0' : '') + rem + 's';
+    }
+
+    function updateWorkingElapsed() {
+      var el = document.getElementById('chat-working-elapsed');
+      if (!el) {
+        stopTicker();
+        return;
+      }
+      var since = Number(el.dataset.since || '0');
+      if (since > 0) {
+        el.textContent = formatElapsed(since);
+      }
+    }
+
+    function renderMessages(messages, options) {
+      if (!chatMessages) return;
+      var opts = options || {};
+      var forceScroll = Boolean(opts.forceScroll);
+      var pending = opts.pending || null;
+      var running = Boolean(opts.running);
+      var roleTitle = opts.title || activeRole || 'Staff';
+
+      var wasNearBottom = (
+        forceScroll ||
+        chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 80
+      );
+      clearChildren(chatMessages);
+
+      var hasServerMsgs = Boolean(messages && messages.length > 0);
+      var showOptimisticUser = Boolean(pending && !lastUserTextMatches(messages, pending.text));
+
+      if (!hasServerMsgs && !showOptimisticUser && !running) {
+        var empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'No messages in this thread yet.';
+        chatMessages.appendChild(empty);
+        stopTicker();
+        return;
+      }
+
+      if (hasServerMsgs) {
+        messages.forEach(function (msg) {
+          var item = document.createElement('article');
+          var roleKey = (msg.role === 'user') ? 'role-user' : 'role-assistant';
+          item.className = 'chat-msg ' + roleKey;
+
+          var head = document.createElement('div');
+          head.className = 'chat-msg-head';
+
+          var who = document.createElement('strong');
+          if (msg.role === 'user') {
+            who.textContent = 'Bryan';
+          } else if (msg.role === 'assistant') {
+            who.textContent = roleTitle;
+          } else {
+            who.textContent = msg.role || 'unknown';
+          }
+          head.appendChild(who);
+
+          if (msg.timestamp) {
+            var ts = document.createElement('span');
+            ts.className = 'mono tabular';
+            ts.textContent = msg.timestamp;
+            head.appendChild(ts);
+          }
+
+          var body = document.createElement('div');
+          body.className = 'chat-body';
+          body.innerHTML = msg.rendered_html || '';
+
+          item.appendChild(head);
+          item.appendChild(body);
+
+          if (msg.output_files && msg.output_files.length) {
+            var filesRow = document.createElement('div');
+            filesRow.className = 'chat-output-files';
+            msg.output_files.forEach(function (f) {
+              var a = document.createElement('a');
+              a.className = 'file-link';
+              a.href = f.raw_url;
+              a.dataset.previewPath = f.path;
+              a.dataset.previewLabel = f.label;
+              a.target = '_blank';
+              a.rel = 'noopener';
+              a.textContent = f.label;
+              filesRow.appendChild(a);
+            });
+            item.appendChild(filesRow);
+          }
+
+          chatMessages.appendChild(item);
+        });
+      }
+
+      if (showOptimisticUser) {
+        var optItem = document.createElement('article');
+        optItem.className = 'chat-msg role-user';
+        var optHead = document.createElement('div');
+        optHead.className = 'chat-msg-head';
+        var optWho = document.createElement('strong');
+        optWho.textContent = 'Bryan';
+        optHead.appendChild(optWho);
+        var optTag = document.createElement('span');
+        optTag.className = 'mono';
+        optTag.textContent = pending.sending ? 'Sending...' : 'Received';
+        optHead.appendChild(optTag);
+        var optBody = document.createElement('div');
+        optBody.className = 'chat-body';
+        var optP = document.createElement('p');
+        optP.textContent = pending.text;
+        optBody.appendChild(optP);
+        optItem.appendChild(optHead);
+        optItem.appendChild(optBody);
+        chatMessages.appendChild(optItem);
+      }
+
+      if (running || pending) {
+        var workBox = document.createElement('div');
+        workBox.className = 'chat-msg chat-working';
+        workBox.setAttribute('role', 'status');
+        workBox.setAttribute('aria-live', 'polite');
+
+        var dot = document.createElement('span');
+        dot.className = 'pulse-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        workBox.appendChild(dot);
+
+        var label = document.createElement('span');
+        if (pending && pending.sending) {
+          label.textContent = 'Sending message to ' + roleTitle + '...';
+        } else if (pending) {
+          label.textContent = 'Message received. ' + roleTitle + ' is working on a reply...';
+        } else {
+          label.textContent = roleTitle + ' is working...';
+        }
+        workBox.appendChild(label);
+
+        var elapsed = document.createElement('span');
+        elapsed.id = 'chat-working-elapsed';
+        elapsed.className = 'mono muted tabular';
+        var startedAt = (pending && pending.startedAt) || opts.runningSince || Date.now();
+        elapsed.dataset.since = String(startedAt);
+        elapsed.textContent = formatElapsed(startedAt);
+        workBox.appendChild(elapsed);
+
+        chatMessages.appendChild(workBox);
+        stopTicker();
+        tickTimer = setInterval(updateWorkingElapsed, 1000);
+      } else {
+        stopTicker();
+      }
+
+      if (wasNearBottom) {
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+      }
+    }
+
+    async function loadChat(role, keepScroll) {
+      if (!role) return;
+      stopPolling();
+      var seq = ++requestSeq;
+      if (!keepScroll) {
+        clearFeedback(chatFeedback);
+      }
+      try {
+        var data = await getJson('/api/chat/' + encodeURIComponent(role) + '?messages=25');
+        if (seq !== requestSeq || role !== activeRole) return;
+
+        var prevData = lastDataByRole[role] || null;
+        var prevRunningSince = (prevData && prevData._runningSince) || null;
+        var running = isRunningStatus(data);
+        var pending = pendingByRole[role] || null;
+
+        if (pending) {
+          var asstCount = countAssistantMessages(data.messages);
+          var hasReply = asstCount > pending.prevAssistantCount || (
+            data.messages && data.messages.length > pending.prevTotalCount &&
+            data.messages[data.messages.length - 1].role === 'assistant'
+          );
+          var agedOut = (Date.now() - pending.startedAt) > 15000;
+          if (!running && (hasReply || agedOut)) {
+            delete pendingByRole[role];
+            pending = null;
+            clearFeedback(chatFeedback);
+          } else if (running) {
+            pending.seenRunning = true;
+          }
+        }
+
+        if (running) {
+          data._runningSince = (pending && pending.startedAt) || prevRunningSince || Date.now();
+        } else {
+          data._runningSince = null;
+        }
+        lastDataByRole[role] = data;
+
+        var title = data.title || role;
+        waitingRoles[role] = data.waitingForInput ? title : '';
+        updateWaitingThreadsBanner();
+
+        if (chatTitle) chatTitle.textContent = title;
+        if (chatModel) {
+          var parts = [];
+          if (data.providerInstanceId) parts.push(data.providerInstanceId);
+          if (data.model) parts.push(data.model);
+          chatModel.textContent = parts.length ? parts.join(' / ') : 'Default model';
+        }
+        if (data.waitingForInput) {
+          setChatStatusBadge('waiting for input', 'waiting');
+        } else if (running || pending) {
+          setChatStatusBadge('working', 'working');
+        } else {
+          setChatStatusBadge(data.status || 'unknown', data.status);
+        }
+
+        var prevFingerprint = lastMsgFingerprint[role] || '';
+        var nextMsgs = data.messages || [];
+        var lastMsg = nextMsgs.length ? nextMsgs[nextMsgs.length - 1] : null;
+        var nextFingerprint = (
+          String(nextMsgs.length) + '|' +
+          (lastMsg ? (String(lastMsg.role || '') + ':' + String((lastMsg.text || '').length) + ':' + String(lastMsg.runId || '')) : '') +
+          '|' + String(running) + '|' + String(Boolean(pending))
+        );
+        lastMsgFingerprint[role] = nextFingerprint;
+
+        if (!keepScroll || nextFingerprint !== prevFingerprint) {
+          renderMessages(nextMsgs, {
+            forceScroll: !keepScroll || (nextFingerprint !== prevFingerprint && !running),
+            pending: pending,
+            running: running,
+            runningSince: data._runningSince,
+            title: title
+          });
+        }
+
+        if (running || pending) {
+          schedulePoll(role, 1500);
+        } else {
+          schedulePoll(role, 8000);
+        }
+      } catch (err) {
+        if (seq !== requestSeq) return;
+        showFeedback(chatFeedback, err.message, true);
+        setChatStatusBadge('unavailable', 'error');
+        schedulePoll(role, 10000);
+      }
+    }
+
+    focusChatRoleImpl = function (role, prefillText) {
+      var targetTab = tabButtons.find(function (b) { return b.dataset.role === role; });
+      if (!targetTab) {
+        return;
+      }
+      activeRole = role;
+      tabButtons.forEach(function (b) {
+        b.classList.toggle('active', b === targetTab);
+      });
+      loadChat(activeRole, false);
+      if (chatInput) {
+        if (prefillText) {
+          chatInput.value = prefillText;
+        }
+        chatInput.focus();
+      }
+    };
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && activeRole) {
+        loadChat(activeRole, true);
+      }
+    });
+    window.addEventListener('focus', function () {
+      if (activeRole) {
+        loadChat(activeRole, true);
+      }
+    });
+
+    tabButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var role = btn.dataset.role || '';
+        if (!role) return;
+        activeRole = role;
+        tabButtons.forEach(function (b) {
+          b.classList.toggle('active', b === btn);
+        });
+        loadChat(activeRole, false);
+      });
+    });
+
+    if (chatRefresh) {
+      chatRefresh.addEventListener('click', function () {
+        loadChat(activeRole, false);
+      });
+    }
+
+    if (chatForm && chatInput) {
+      chatInput.addEventListener('keydown', function (ev) {
+        if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          chatForm.requestSubmit();
+        }
+      });
+
+      chatForm.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        if (!activeRole) return;
+        var role = activeRole;
+        var text = chatInput.value.trim();
+        if (!text) return;
+        clearFeedback(chatFeedback);
+        if (chatSendBtn) {
+          chatSendBtn.disabled = true;
+          chatSendBtn.textContent = 'Sending...';
+        }
+        var currentData = lastDataByRole[role] || { messages: [] };
+        var title = currentData.title || (chatTitle ? chatTitle.textContent : role) || role;
+        var pending = {
+          text: text,
+          startedAt: Date.now(),
+          sending: true,
+          seenRunning: false,
+          prevAssistantCount: countAssistantMessages(currentData.messages),
+          prevTotalCount: (currentData.messages || []).length
+        };
+        pendingByRole[role] = pending;
+        setChatStatusBadge('sending', 'sending');
+        renderMessages(currentData.messages || [], {
+          forceScroll: true,
+          pending: pending,
+          running: true,
+          title: title
+        });
+
+        try {
+          await postJson('/api/chat/' + encodeURIComponent(role), { message: text });
+          chatInput.value = '';
+          pending.sending = false;
+          setChatStatusBadge('working', 'working');
+          showFeedback(chatFeedback, 'Message received. Working on a reply...', false);
+          renderMessages(currentData.messages || [], {
+            forceScroll: true,
+            pending: pending,
+            running: true,
+            title: title
+          });
+          schedulePoll(role, 1200);
+        } catch (err) {
+          delete pendingByRole[role];
+          showFeedback(chatFeedback, err.message, true);
+          loadChat(role, true);
+        } finally {
+          if (chatSendBtn) {
+            chatSendBtn.disabled = false;
+            chatSendBtn.textContent = 'Send';
+          }
+        }
+      });
+    }
+
+    if (activeRole) {
+      loadChat(activeRole, false);
+    }
+  }
+})();

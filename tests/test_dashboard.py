@@ -60,6 +60,8 @@ class DashboardTestCase(unittest.TestCase):
         self.root = Path(tmp.name)
         self.t3_calls = []
         self.t3_handler = self._default_fake_t3
+        self.calendar_calls = []
+        self.calendar_handler = self._default_fake_calendar
         self.server = self._start_server(read_only=False)
         self.port = self.server.server_address[1]
 
@@ -70,10 +72,20 @@ class DashboardTestCase(unittest.TestCase):
         self.t3_calls.append({'argv': list(argv), 'cwd': str(cwd), 'prompt': prompt, 'timeout': timeout})
         return self.t3_handler(argv, cwd, prompt=prompt, timeout=timeout)
 
-    def _start_server(self, read_only=False):
+    def _default_fake_calendar(self, root, window_days=10):
+        raise dashboard.CalendarSyncError('No fake calendar runner configured.')
+
+    def _dispatch_fake_calendar(self, root, window_days=10):
+        self.calendar_calls.append({'root': str(root), 'window_days': window_days})
+        return self.calendar_handler(root, window_days=window_days)
+
+    def _start_server(self, read_only=False, allow_dirs=None):
         server = dashboard.create_server(
             '127.0.0.1', 0, root=self.root, quiet=True,
-            read_only=read_only, t3_runner=self._dispatch_fake_t3,
+            read_only=read_only,
+            t3_runner=self._dispatch_fake_t3,
+            allow_dirs=[self.root] if allow_dirs is None else allow_dirs,
+            calendar_sync_runner=self._dispatch_fake_calendar,
         )
         thread = threading.Thread(
             target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True
@@ -117,6 +129,7 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn("default-src 'none'", csp)
         self.assertIn("script-src 'self'", csp)
         self.assertIn("style-src 'self'", csp)
+        self.assertIn("frame-src 'self'", csp)
         self.assertIn("form-action 'self'", csp)
         self.assertIn("frame-ancestors 'none'", csp)
         self.assertNotIn('unsafe-inline', csp)
@@ -1103,6 +1116,456 @@ class DashboardTestCase(unittest.TestCase):
             self.assertEqual(status, 500)
             self.assertSecurityHeaders(headers)
             locked.chmod(0o600)
+
+    def test_needs_bryan_vs_waiting_external_grouping_and_live_json_apis(self):
+        self.assertTrue(dashboard.is_bryan_owner('Bryan'))
+        self.assertTrue(dashboard.is_bryan_owner('  me  '))
+        self.assertTrue(dashboard.is_bryan_owner('Bryan Smith'))
+        self.assertFalse(dashboard.is_bryan_owner('Bryanna'))
+        self.assertFalse(dashboard.is_bryan_owner('Alex'))
+
+        today = datetime.now(TZ).date()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        next_week = (today + timedelta(days=7)).isoformat()
+
+        db_path = self.root / '.staff/staff.sqlite3'
+        create_staff_db(db_path)
+        with closing(sqlite3.connect(db_path)) as db:
+            db.executemany(
+                'INSERT INTO items VALUES (?,?,?,?,?,?,?,?)',
+                [
+                    ('dec-ext', 'Approve contract', 'Legal', 'decision', yesterday, None, 'mail-1', '2026-12-19T12:00:00Z'),
+                    ('open-me', 'Draft roadmap', 'me', 'open', None, today.isoformat(), 'note-1', '2026-12-19T13:00:00Z'),
+                    ('wait-bryan', 'Reply to partner', 'Bryan Smith', 'waiting', next_week, None, 'mail-2', '2026-12-19T14:00:00Z'),
+                    ('wait-ext', 'Await vendor quote', 'Jordan', 'waiting', next_week, None, 'mail-3', '2026-12-19T15:00:00Z'),
+                    ('open-ext', 'Build landing page', 'Alex', 'open', None, next_week, 'doc-1', '2026-12-19T16:00:00Z'),
+                    ('done-item', 'Ship v1', 'Bryan', 'done', yesterday, None, 'doc-2', '2026-12-18T10:00:00Z'),
+                ],
+            )
+            db.execute(
+                'INSERT INTO events (key, reason, snapshot) VALUES (?,?,?)',
+                ('dec-ext', 'created', json.dumps({'status': 'decision', 'owner': 'Legal'})),
+            )
+            db.commit()
+
+        dir_path = self.root / '.staff/directory.sqlite3'
+        create_directory_db(dir_path)
+        with closing(sqlite3.connect(dir_path)) as db:
+            db.execute(
+                'INSERT INTO assignments VALUES (?,?,?,?,?,?,?,?,?,?)',
+                ('tkt-1', 'engineering', 'thr_1', 'tok_1', 'Run audit', 'returned', 'r1',
+                 'Audit **passed**.', '2026-12-19T18:00:00Z', '2026-12-19T18:05:00Z'),
+            )
+            db.commit()
+
+        notes_dir = self.root / 'memory/private'
+        notes_dir.mkdir(parents=True)
+        (notes_dir / 'brief.md').write_text('# Brief\n\nHello.\n', encoding='utf-8')
+
+        status, headers, body = self.request('GET', '/api/commitments')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        data = json.loads(body)
+        self.assertEqual([i['key'] for i in data['needs_bryan']], ['dec-ext', 'open-me', 'wait-bryan'])
+        self.assertEqual([i['key'] for i in data['waiting_external']], ['open-ext', 'wait-ext'])
+        self.assertTrue(data['waiting_external'][0]['delegated'])
+        self.assertFalse(data['waiting_external'][1]['delegated'])
+        self.assertEqual([i['key'] for i in data['closed']], ['done-item'])
+        self.assertEqual(data['counts']['needs_bryan'], 3)
+        self.assertEqual(data['counts']['waiting_external'], 2)
+        self.assertEqual(data['counts']['closed'], 1)
+        self.assertEqual(data['counts']['overdue_or_today'], 2)
+
+        # Home page cockpit renders Needs Your Input, Waiting on Others, Delegated, Ask Chief
+        status, _, home = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn('Needs Your Input', home)
+        self.assertIn('Waiting on Others', home)
+        self.assertIn('Delegated', home)
+        self.assertIn('Ask Chief', home)
+
+        # Live detail JSON endpoints: /api/item/<key>, /api/job/<ticket>, /api/note/<name>
+        status, _, body = self.request('GET', '/api/item/dec-ext')
+        self.assertEqual(status, 200)
+        item_data = json.loads(body)
+        self.assertEqual(item_data['item']['key'], 'dec-ext')
+        self.assertEqual(len(item_data['events']), 1)
+
+        status, _, body = self.request('GET', '/api/job/tkt-1')
+        self.assertEqual(status, 200)
+        job_data = json.loads(body)
+        self.assertEqual(job_data['job']['ticket'], 'tkt-1')
+        self.assertIn('<strong>passed</strong>', job_data['reply_html'])
+
+        status, _, body = self.request('GET', '/api/note/brief.md')
+        self.assertEqual(status, 200)
+        note_data = json.loads(body)
+        self.assertEqual(note_data['name'], 'brief.md')
+        self.assertIn('<h1>Brief</h1>', note_data['rendered_html'])
+
+    def test_file_viewer_and_api_file_security_and_previews(self):
+        # Verify web assets are loaded from web/ and exposed on module attributes.
+        self.assertTrue(dashboard.STYLESHEET)
+        self.assertTrue(dashboard.APP_JS)
+        self.assertIn('cockpit-shell', dashboard.STYLESHEET)
+
+        # Verify repeatable --allow-dir CLI argument parsing.
+        parsed = dashboard.parse_args(['--allow-dir', '/tmp/a', '--allow-dir', '/tmp/b', '--read-only'])
+        self.assertEqual(parsed.allow_dir, ['/tmp/a', '/tmp/b'])
+        self.assertTrue(parsed.read_only)
+
+        docs = self.root / 'docs'
+        docs.mkdir()
+        pdf_path = docs / 'brief.pdf'
+        pdf_path.write_bytes(b'%PDF-1.4\n%synthetic\n')
+        svg_path = docs / 'diagram.svg'
+        svg_path.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', encoding='utf-8')
+        md_path = docs / 'report.md'
+        md_path.write_text('# Report\n\n<script>alert("md")</script>\n', encoding='utf-8')
+        csv_path = docs / 'metrics.csv'
+        csv_lines = ['col_a,col_b'] + [f'row{i},{i * 10}' for i in range(250)]
+        csv_path.write_text('\n'.join(csv_lines) + '\n', encoding='utf-8')
+        py_path = docs / 'script.py'
+        py_path.write_text('print("hello")\n', encoding='utf-8')
+
+        # Sensitive / forbidden files inside allow_dir
+        (self.root / '.env').write_text('SECRET=1', encoding='utf-8')
+        (self.root / '.git').mkdir()
+        (self.root / '.git/config.txt').write_text('git', encoding='utf-8')
+        (docs / 'api_secret.txt').write_text('shh', encoding='utf-8')
+        (docs / 'auth_token.json').write_text('{}', encoding='utf-8')
+        (docs / 'creds_credential.txt').write_text('pw', encoding='utf-8')
+        (docs / 'private.key').write_text('key', encoding='utf-8')
+        (docs / 'app.sqlite3').write_bytes(b'sqlite')
+        (docs / 'bad.html').write_text('<script>x</script>', encoding='utf-8')
+
+        outside_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_tmp.cleanup)
+        outside_file = Path(outside_tmp.name) / 'outside.txt'
+        outside_file.write_text('outside data', encoding='utf-8')
+        escaping_symlink = docs / 'escape.txt'
+        escaping_symlink.symlink_to(outside_file)
+
+        # 1. PDF raw serving + API preview
+        q_pdf = urllib.parse.quote(str(pdf_path), safe='')
+        status, headers, body = self.request('GET', f'/file?path={q_pdf}')
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get('content-type'), 'application/pdf')
+        self.assertEqual(headers.get('x-content-type-options'), 'nosniff')
+        self.assertEqual(headers.get('cache-control'), 'no-store')
+        self.assertIn('inline', headers.get('content-disposition', ''))
+        self.assertTrue(body.startswith('%PDF-1.4'))
+
+        status, headers, body = self.request('GET', f'/api/file?path={q_pdf}')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        self.assertEqual(json.loads(body)['kind'], 'pdf')
+
+        # 2. SVG raw serving includes sandbox CSP
+        q_svg = urllib.parse.quote(str(svg_path), safe='')
+        status, headers, _ = self.request('GET', f'/file?path={q_svg}')
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get('content-type'), 'image/svg+xml')
+        self.assertIn("default-src 'none'", headers.get('content-security-policy', ''))
+        self.assertIn('sandbox', headers.get('content-security-policy', ''))
+
+        # 3. Markdown preview escapes XSS
+        q_md = urllib.parse.quote(str(md_path), safe='')
+        status, _, body = self.request('GET', f'/api/file?path={q_md}')
+        self.assertEqual(status, 200)
+        md_data = json.loads(body)
+        self.assertEqual(md_data['kind'], 'markdown')
+        self.assertNotIn('<script>alert("md")</script>', md_data['rendered_html'])
+        self.assertIn('&lt;script&gt;', md_data['rendered_html'])
+
+        # 4. CSV preview caps at 200 rows + reports total_rows
+        q_csv = urllib.parse.quote(str(csv_path), safe='')
+        status, _, body = self.request('GET', f'/api/file?path={q_csv}')
+        self.assertEqual(status, 200)
+        csv_data = json.loads(body)
+        self.assertEqual(csv_data['kind'], 'csv')
+        self.assertEqual(csv_data['headers'], ['col_a', 'col_b'])
+        self.assertEqual(len(csv_data['rows']), 200)
+        self.assertEqual(csv_data['total_rows'], 250)
+        self.assertTrue(csv_data['truncated'])
+
+        # 5. Text / Python preview
+        q_py = urllib.parse.quote(str(py_path), safe='')
+        status, _, body = self.request('GET', f'/api/file?path={q_py}')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['kind'], 'text')
+
+        # 6. Forbidden paths return 403 on both /file and /api/file
+        forbidden = [
+            outside_file,
+            escaping_symlink,
+            self.root / '.env',
+            self.root / '.git/config.txt',
+            docs / 'api_secret.txt',
+            docs / 'auth_token.json',
+            docs / 'creds_credential.txt',
+            docs / 'private.key',
+            docs / 'app.sqlite3',
+            docs / 'bad.html',
+        ]
+        for bad_path in forbidden:
+            qp = urllib.parse.quote(str(bad_path), safe='')
+            st1, _, b1 = self.request('GET', f'/file?path={qp}')
+            st2, _, b2 = self.request('GET', f'/api/file?path={qp}')
+            self.assertEqual(st1, 403, f'/file should reject {bad_path}')
+            self.assertEqual(st2, 403, f'/api/file should reject {bad_path}')
+            self.assertNotIn('outside data', b1)
+            self.assertNotIn('outside data', b2)
+
+        # Missing allowed-extension file inside allow_dir -> 404
+        q_missing = urllib.parse.quote(str(docs / 'nope.txt'), safe='')
+        status, _, _ = self.request('GET', f'/api/file?path={q_missing}')
+        self.assertEqual(status, 404)
+
+        # 7. Markdown clickable file links ONLY for allowlisted valid files
+        md_links = (
+            f'Allowed: [script.py:1]({py_path}:1) and [Brief]({pdf_path}). '
+            f'Blocked: [Secret]({docs / "api_secret.txt"}) and [Outside]({outside_file}).'
+        )
+        html_out = dashboard.render_markdown(md_links, root=self.root, allow_dirs=[self.root])
+        self.assertIn('class="file-link"', html_out)
+        self.assertIn(f'data-preview-path="{py_path.resolve()}"', html_out)
+        self.assertIn('data-preview-label="script.py:1"', html_out)
+        self.assertIn('<code class="file-ref">Secret</code>', html_out)
+        self.assertIn('<code class="file-ref">Outside</code>', html_out)
+
+    def test_calendar_get_and_post_sync(self):
+        # Missing cache returns graceful empty state and creates no files.
+        status, headers, body = self.request('GET', '/api/calendar')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        empty = json.loads(body)
+        self.assertFalse(empty['present'])
+        self.assertEqual(empty['events'], [])
+        self.assertFalse((self.root / '.staff').exists())
+
+        # CSRF & Origin enforced on POST /api/calendar/sync
+        status, _, _ = self.post_json('/api/calendar/sync', {}, csrf=False)
+        self.assertEqual(status, 403)
+        status, _, _ = self.post_json(
+            '/api/calendar/sync', {}, extra_headers={'Origin': 'http://evil.example'}
+        )
+        self.assertEqual(status, 403)
+
+        # Read-only mode rejects POST /api/calendar/sync with 405
+        ro_server = self._start_server(read_only=True)
+        status, headers, _ = self.post_json('/api/calendar/sync', {}, server=ro_server)
+        self.assertEqual(status, 405)
+        self.assertEqual(headers.get('allow'), 'GET, HEAD')
+
+        # Pre-create a meeting note linked to evt-100 to verify attachment
+        meetings_dir = self.root / 'memory/private/meetings'
+        meetings_dir.mkdir(parents=True)
+        (meetings_dir / '2026-12-20-sync.md').write_text(
+            '---\nevent_id: "evt-100"\ntitle: "Weekly Sync"\n---\n\n## Notes\n',
+            encoding='utf-8',
+        )
+
+        # Successful sync with mock runner writes 0o600 cache atomically
+        def fake_sync(root, window_days=10):
+            return {
+                'synced_at': '2026-12-19T22:00:00-05:00',
+                'window_days': window_days,
+                'events': [
+                    {
+                        'event_id': 'evt-100',
+                        'calendar_id': 'primary',
+                        'title': 'Weekly Sync',
+                        'start': '2026-12-20T09:00:00-05:00',
+                        'end': '2026-12-20T09:30:00-05:00',
+                        'location': 'Zoom',
+                        'attendees': ['Bryan', 'Alex'],
+                    },
+                    {
+                        'event_id': 'evt-200',
+                        'calendar_id': 'primary',
+                        'title': 'Board Prep',
+                        'start': '2026-12-21T14:00:00-05:00',
+                        'end': '2026-12-21T15:00:00-05:00',
+                        'attendees': ['Bryan'],
+                    },
+                ],
+            }
+
+        self.calendar_handler = fake_sync
+        status, headers, body = self.post_json('/api/calendar/sync', {})
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        cal = json.loads(body)
+        self.assertTrue(cal['present'])
+        self.assertEqual(len(cal['events']), 2)
+        self.assertEqual(cal['events'][0]['note_name'], '2026-12-20-sync.md')
+        self.assertIsNone(cal['events'][1]['note_name'])
+        self.assertEqual(len(cal['days']), 2)
+
+        cache_file = self.root / '.staff/calendar_cache.json'
+        self.assertTrue(cache_file.is_file())
+        self.assertEqual(cache_file.stat().st_mode & 0o077, 0)
+
+        # Sync error returns 503
+        def fail_sync(root, window_days=10):
+            raise dashboard.CalendarSyncError('Executor unreachable')
+
+        self.calendar_handler = fail_sync
+        status, _, body = self.post_json('/api/calendar/sync', {})
+        self.assertEqual(status, 503)
+        self.assertIn('unreachable', json.loads(body)['error'])
+
+        # Symlinked calendar_cache.json is refused with 403
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        ext = Path(outside.name) / 'cal.json'
+        ext.write_text('{"events": []}', encoding='utf-8')
+        cache_file.unlink()
+        cache_file.symlink_to(ext)
+        status, _, _ = self.request('GET', '/api/calendar')
+        self.assertEqual(status, 403)
+        status, _, _ = self.request('GET', '/')
+        self.assertEqual(status, 403)
+
+    def test_meeting_notes_crud_and_security(self):
+        # GET /api/meetings on empty workspace creates no directories.
+        status, headers, body = self.request('GET', '/api/meetings')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        self.assertFalse(json.loads(body)['dir_present'])
+        self.assertFalse((self.root / 'memory').exists())
+
+        # Create meeting note from calendar event
+        status, headers, body = self.post_json(
+            '/api/meetings/save',
+            {
+                'event_id': 'evt-99',
+                'calendar_id': 'primary',
+                'title': 'Q1 Architecture Review!',
+                'start': '2026-12-20T14:30:00-05:00',
+                'attendees': ['Bryan', 'Jordan'],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        created = json.loads(body)
+        self.assertTrue(created['created'])
+        self.assertEqual(created['name'], '2026-12-20-q1-architecture-review.md')
+        self.assertIn('event_id: "evt-99"', created['content'])
+        self.assertIn('## Notes', created['content'])
+        self.assertIn('## Decisions', created['content'])
+        self.assertIn('## Commitments', created['content'])
+
+        meetings_dir = self.root / 'memory/private/meetings'
+        self.assertEqual(meetings_dir.stat().st_mode & 0o077, 0)
+        note_path = meetings_dir / created['name']
+        self.assertEqual(note_path.stat().st_mode & 0o077, 0)
+
+        # Re-requesting with same event_id returns existing note without creating a duplicate
+        status, _, body = self.post_json(
+            '/api/meetings/save',
+            {'event_id': 'evt-99', 'title': 'Q1 Architecture Review!', 'start': '2026-12-20T14:30:00-05:00'},
+        )
+        self.assertEqual(status, 200)
+        reopened = json.loads(body)
+        self.assertFalse(reopened['created'])
+        self.assertEqual(reopened['name'], created['name'])
+
+        # Name collision for a different event appends -HHMM
+        status, _, body = self.post_json(
+            '/api/meetings/save',
+            {
+                'event_id': 'evt-100',
+                'title': 'Q1 Architecture Review!',
+                'start': '2026-12-20T16:15:00-05:00',
+            },
+        )
+        self.assertEqual(status, 200)
+        collided = json.loads(body)
+        self.assertTrue(collided['created'])
+        self.assertEqual(collided['name'], '2026-12-20-q1-architecture-review-1615.md')
+
+        # Direct atomic update by filename + GET /api/meetings/<name>
+        updated_md = created['content'] + '\n- Decided to ship v2.\n'
+        status, _, body = self.post_json(
+            '/api/meetings/save', {'name': created['name'], 'content': updated_md}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn('Decided to ship v2.', json.loads(body)['rendered_html'])
+
+        status, _, body = self.request('GET', f'/api/meetings/{created["name"]}')
+        self.assertEqual(status, 200)
+        self.assertIn('Decided to ship v2.', json.loads(body)['content'])
+
+        status, _, body = self.request('GET', '/api/meetings')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)['meetings']), 2)
+
+        # Markdown preview endpoint
+        status, _, body = self.post_json('/api/markdown/preview', {'content': '**Preview** <script>x</script>'})
+        self.assertEqual(status, 200)
+        prev = json.loads(body)['rendered_html']
+        self.assertIn('<strong>Preview</strong>', prev)
+        self.assertNotIn('<script>x</script>', prev)
+
+        # Traversal, dotfile, CSRF, symlink, and --read-only checks
+        for bad_name in ('../evil.md', 'sub/evil.md', 'bad.txt', '.md', '.hidden.md', '..evil.md'):
+            status, _, _ = self.post_json('/api/meetings/save', {'name': bad_name, 'content': 'x'})
+            self.assertEqual(status, 400, bad_name)
+        status, _, _ = self.request('GET', '/api/meetings/..%2Fevil.md')
+        self.assertEqual(status, 400)
+
+        # YAML frontmatter round-trip with quotes and newline sanitization
+        tpl = dashboard.build_meeting_template({
+            'event_id': 'evt-"1"',
+            'title': 'Sync "Q1"\n# Injected\u2028Heading',
+            'attendees': ['Bob "The Boss"'],
+            'date': '2026-12-20',
+            'start': '2026-12-20T10:00:00-05:00',
+        })
+        self.assertNotIn('\n# Injected', tpl)
+        meta, _body = dashboard.parse_frontmatter(tpl)
+        self.assertEqual(meta['event_id'], 'evt-"1"')
+        self.assertEqual(meta['attendees'], ['Bob "The Boss"'])
+        self.assertEqual(meta['title'], 'Sync "Q1" # Injected Heading')
+
+        # PDF /file CSP allows Chromium built-in PDF viewer and backslashes return 400
+        pdf_path = self.root / 'brief.pdf'
+        pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+        q_pdf = urllib.parse.quote(str(pdf_path), safe='')
+        status, headers, _ = self.request('GET', f'/file?path={q_pdf}')
+        self.assertEqual(status, 200)
+        self.assertIn("object-src 'self'", headers.get('content-security-policy', ''))
+        self.assertIn("frame-ancestors 'self'", headers.get('content-security-policy', ''))
+        self.assertEqual(headers.get('x-frame-options'), 'SAMEORIGIN')
+
+        q_bs = urllib.parse.quote(str(self.root) + '\\..\\brief.pdf', safe='')
+        status, _, _ = self.request('GET', f'/file?path={q_bs}')
+        self.assertEqual(status, 400)
+
+        status, _, _ = self.post_json('/api/meetings/save', {'name': created['name'], 'content': 'x'}, csrf=False)
+        self.assertEqual(status, 403)
+
+        ro_server = self._start_server(read_only=True)
+        status, headers, _ = self.post_json(
+            '/api/meetings/save', {'name': created['name'], 'content': 'x'}, server=ro_server
+        )
+        self.assertEqual(status, 405)
+        self.assertEqual(headers.get('allow'), 'GET, HEAD')
+
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        secret = Path(outside.name) / 'secret.md'
+        secret.write_text('MEETING_SECRET', encoding='utf-8')
+        (meetings_dir / 'sym.md').symlink_to(secret)
+
+        status, _, body = self.request('GET', '/api/meetings/sym.md')
+        self.assertEqual(status, 403)
+        self.assertNotIn('MEETING_SECRET', body)
+        status, _, _ = self.post_json('/api/meetings/save', {'name': 'sym.md', 'content': 'overwrite'})
+        self.assertEqual(status, 403)
+        self.assertEqual(secret.read_text(encoding='utf-8'), 'MEETING_SECRET')
 
 
 if __name__ == '__main__':
