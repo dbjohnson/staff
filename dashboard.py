@@ -296,6 +296,14 @@ def url_seg(value):
     return urllib.parse.quote(str(value), safe='')
 
 
+def format_time_12h(dt):
+    return dt.strftime('%I:%M %p').lstrip('0')
+
+
+def format_datetime_12h(dt):
+    return f'{dt.strftime("%Y-%m-%d")} {format_time_12h(dt)} {dt.strftime("%Z")}'
+
+
 def format_timestamp(value):
     if not value:
         return '-'
@@ -308,7 +316,7 @@ def format_timestamp(value):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     local_dt = dt.astimezone(TZ)
-    return local_dt.strftime('%Y-%m-%d %H:%M %Z')
+    return format_datetime_12h(local_dt)
 
 
 def date_flag(iso_date, today_iso):
@@ -883,7 +891,7 @@ def load_file_preview(raw_path, root, allow_dirs):
         'name': resolved.name,
         'ext': ext,
         'size': st.st_size,
-        'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+        'modified': format_datetime_12h(mtime),
         'content_type': content_type,
         'raw_url': raw_url,
     }
@@ -1060,7 +1068,7 @@ def list_meeting_notes(root):
             'status': str(meta.get('status') or ''),
             'reconciled': bool(meta.get('reconciled', False)),
             'size': st.st_size,
-            'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+            'modified': format_datetime_12h(mtime),
         })
     return {'dir_present': True, 'meetings': meetings, 'skipped_symlinks': skipped_symlinks}
 
@@ -1084,7 +1092,7 @@ def load_meeting_note(root, raw_name, allow_dirs=None):
         'body': body,
         'rendered_html': rendered,
         'size': st.st_size,
-        'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+        'modified': format_datetime_12h(mtime),
     }
 
 
@@ -1159,7 +1167,7 @@ def save_meeting_note(root, payload, allow_dirs=None, now=None):
             'body': body,
             'rendered_html': rendered,
             'size': st.st_size,
-            'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+            'modified': format_datetime_12h(mtime),
         }
 
     # Create or open meeting note from calendar event or new meeting details.
@@ -1231,7 +1239,7 @@ def save_meeting_note(root, payload, allow_dirs=None, now=None):
         'body': body,
         'rendered_html': rendered,
         'size': st.st_size,
-        'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+        'modified': format_datetime_12h(mtime),
     }
 
 
@@ -1427,14 +1435,14 @@ def _format_event_day_and_time(ev):
         local_s = dt_s.astimezone(TZ)
         day_key = local_s.date().isoformat()
         day_label = local_s.strftime('%a, %b %d')
-        t_start = local_s.strftime('%H:%M')
+        t_start = format_time_12h(local_s)
         if end:
             iso_e = end[:-1] + '+00:00' if end.endswith('Z') else end
             dt_e = datetime.fromisoformat(iso_e)
             if dt_e.tzinfo is None:
                 dt_e = dt_e.replace(tzinfo=TZ)
             local_e = dt_e.astimezone(TZ)
-            return day_key, day_label, f'{t_start} - {local_e.strftime("%H:%M")}'
+            return day_key, day_label, f'{t_start} - {format_time_12h(local_e)}'
         return day_key, day_label, t_start
     except ValueError:
         return start[:10], start[:10], start
@@ -1843,7 +1851,7 @@ def save_note(root, raw_name, content, allow_dirs=None):
         'content': content,
         'rendered_html': rendered,
         'size': st.st_size,
-        'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+        'modified': format_datetime_12h(mtime),
     }
 
 
@@ -1949,7 +1957,7 @@ def list_notes(root):
         notes.append({
             'name': entry.name,
             'size': st.st_size,
-            'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+            'modified': format_datetime_12h(mtime),
         })
     return {'dir_present': True, 'notes': notes, 'skipped_symlinks': skipped_symlinks}
 
@@ -1970,7 +1978,7 @@ def load_note(root, raw_name, allow_dirs=None):
         'content': content,
         'rendered_html': rendered,
         'size': st.st_size,
-        'modified': mtime.strftime('%Y-%m-%d %H:%M %Z'),
+        'modified': format_datetime_12h(mtime),
     }
 
 
@@ -2634,12 +2642,8 @@ def _html_head(title, read_only=False, csrf_token=''):
 
 
 def render_page(title, body_html, now_detroit, read_only=False, csrf_token=''):
-    mode_badge = (
-        '<span class="badge badge-ro">Read-only</span>'
-        if read_only
-        else '<span class="badge badge-accent">Interactive</span>'
-    )
-    clock_text = now_detroit.strftime('%a, %Y-%m-%d %H:%M %Z')
+    mode_badge = '<span class="badge badge-ro">Read-only</span>' if read_only else ''
+    clock_text = f'{now_detroit.strftime("%a, %Y-%m-%d")} {format_time_12h(now_detroit)} {now_detroit.strftime("%Z")}'
     ro_attr = 'true' if read_only else 'false'
     return (
         _html_head(title, read_only=read_only, csrf_token=csrf_token)
@@ -2945,7 +2949,7 @@ def render_chat_pane(directory_rows, read_only=False):
 def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None):
     now_detroit = (now or datetime.now(TZ)).astimezone(TZ)
     today_iso = now_detroit.date().isoformat()
-    clock_short = now_detroit.strftime('%a, %b %d %H:%M')
+    clock_short = f'{now_detroit.strftime("%a, %b")} {now_detroit.day}, {format_time_12h(now_detroit)}'
 
     commitments_data = load_commitments(root)
     grouped = group_commitments(commitments_data['items'], today_iso)
@@ -2962,11 +2966,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     active_total = counts['needs_bryan'] + counts['waiting_external']
 
     # Left Rail
-    mode_badge = (
-        '<span class="badge badge-ro">Read-only</span>'
-        if read_only
-        else '<span class="badge badge-accent">Interactive</span>'
-    )
+    mode_badge_html = '<div><span class="badge badge-ro">Read-only</span></div>' if read_only else ''
     rail_actions = ''
     if not read_only:
         rail_actions = (
@@ -2984,7 +2984,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '<span class="brand-emblem" aria-hidden="true"></span>'
         '<div class="rail-brand-text">'
         '<span class="rail-title">Staff</span>'
-        f'<div>{mode_badge}</div>'
+        f'{mode_badge_html}'
         '</div>'
         '</div>'
         '<div class="rail-clock">'
