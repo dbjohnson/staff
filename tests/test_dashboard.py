@@ -1432,7 +1432,46 @@ class DashboardTestCase(unittest.TestCase):
             json.dumps({
                 'synced_at': '2026-12-20T09:00:00-05:00',
                 'events': [
-                    {'id': 'work-1', 'summary': 'Project Sync', 'start': '2026-12-22T12:00:00-05:00', 'end': '2026-12-22T12:30:00-05:00', 'attendees': ['Alex']},
+                    {
+                        'id': 'work-1',
+                        'summary': 'Project Sync',
+                        'start': '2026-12-22T12:00:00-05:00',
+                        'end': '2026-12-22T12:30:00-05:00',
+                        'location': 'Microsoft Teams Meeting',
+                        'htmlLink': 'https://calendar.google.com/event?eid=work1',
+                        'conferenceData': {
+                            'conferenceSolution': {'name': 'Microsoft Teams Meeting'},
+                            'entryPoints': [{
+                                'entryPointType': 'video',
+                                'uri': 'https://teams.microsoft.com/meet/123456?p=abc',
+                                'meetingCode': '123 456',
+                                'passcode': 'Pass99',
+                            }],
+                        },
+                        'attendees': ['Alex'],
+                    },
+                    {
+                        'id': 'work-2',
+                        'summary': 'Founder Sync',
+                        'start': '2026-12-25T12:00:00-05:00',
+                        'end': '2026-12-25T12:30:00-05:00',
+                        'hangoutLink': 'https://meet.google.com/abc-defg-hij',
+                        'conferenceData': {
+                            'entryPoints': [
+                                {'entryPointType': 'phone', 'label': '+1 555-010-2000', 'pin': '987654'},
+                            ],
+                        },
+                        'attendees': ['Jason'],
+                    },
+                    {
+                        'id': 'work-3',
+                        'summary': 'Desc Zoom Call',
+                        'start': '2026-12-26T10:00:00-05:00',
+                        'end': '2026-12-26T10:30:00-05:00',
+                        'video_url': 'javascript:alert(1)',
+                        'description': 'Join here: https://us02web.zoom.us/j/99887766\nPasscode: Z123',
+                        'attendees': ['Sam'],
+                    },
                     {'id': 'spouse_series_20261222T201500Z', 'summary': 'Staff meeting', 'start': '2026-12-22T15:15:00-05:00', 'end': '2026-12-22T16:50:00-05:00'},
                     {'id': 'chore-1', 'summary': 'Take garbage out', 'start': '2026-12-24T17:00:00-05:00', 'end': '2026-12-24T17:00:00-05:00'},
                     {'id': 'task-0', 'summary': 'Pay water bill', 'start': '2026-12-24T18:00:00-05:00', 'end': '2026-12-24T18:00:00-05:00'},
@@ -1453,8 +1492,30 @@ class DashboardTestCase(unittest.TestCase):
         status, _, body = self.request('GET', '/api/calendar')
         self.assertEqual(status, 200)
         filtered_cal = json.loads(body)
-        self.assertEqual([e['title'] for e in filtered_cal['events']], ['Project Sync'])
+        self.assertEqual([e['title'] for e in filtered_cal['events']], ['Project Sync', 'Founder Sync', 'Desc Zoom Call'])
         self.assertEqual(filtered_cal['filtered_count'], 3)
+        ev1, ev2, ev3 = filtered_cal['events']
+        self.assertEqual(ev1['video_url'], 'https://teams.microsoft.com/meet/123456?p=abc')
+        self.assertEqual(ev1['video_label'], 'Join Teams')
+        self.assertEqual(ev1['meeting_code'], '123 456')
+        self.assertEqual(ev1['passcode'], 'Pass99')
+        self.assertEqual(ev1['html_link'], 'https://calendar.google.com/event?eid=work1')
+        self.assertEqual(ev2['video_url'], 'https://meet.google.com/abc-defg-hij')
+        self.assertEqual(ev2['video_label'], 'Join Meet')
+        self.assertEqual(ev2['dial_in'], '+1 555-010-2000 (PIN 987654)')
+        self.assertEqual(ev3['video_url'], 'https://us02web.zoom.us/j/99887766')
+        self.assertEqual(ev3['video_label'], 'Join Zoom')
+        self.assertEqual(ev3['passcode'], 'Z123')
+
+        # Home page renders separated Calendar and Notes tabs, Join buttons, and alert banner
+        _, _, home_html = self.request('GET', '/')
+        self.assertIn('data-view="calendar"', home_html)
+        self.assertIn('data-view="notes"', home_html)
+        self.assertNotIn('data-view="calendar-notes"', home_html)
+        self.assertIn('Join Teams', home_html)
+        self.assertIn('Join Meet', home_html)
+        self.assertIn('meeting-alert-banner', home_html)
+        self.assertNotIn('javascript:alert(1)', home_html)
 
         # Symlinked calendar_filters.json is refused with 403
         outside_f = tempfile.TemporaryDirectory()

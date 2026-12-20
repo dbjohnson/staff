@@ -1084,6 +1084,124 @@ def save_meeting_note(root, payload, allow_dirs=None, now=None):
     }
 
 
+VIDEO_URL_RE = re.compile(
+    r'https?://(?:[a-z0-9.-]+\.)?(?:teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|'
+    r'zoom\.us|webex\.com|whereby\.com|gotomeeting\.com|bluejeans\.com|chime\.aws)[^\s<>"\')]+',
+    re.IGNORECASE,
+)
+MEETING_ID_RE = re.compile(r'(?:Meeting\s+ID|Conference\s+ID)\s*[:#]\s*([0-9][0-9 \-]{4,28})', re.IGNORECASE)
+PASSCODE_RE = re.compile(r'(?:Passcode|Password|PIN)\s*[:#]\s*([A-Za-z0-9_\-]{3,32})', re.IGNORECASE)
+
+
+def _safe_http_url(raw_url):
+    if not isinstance(raw_url, str):
+        return ''
+    url = raw_url.strip().rstrip(')>.,;]')
+    if not url or any(ch.isspace() or ch in '<>"\'' for ch in url):
+        return ''
+    low = url.lower()
+    if not (low.startswith('https://') or low.startswith('http://')):
+        return ''
+    return url
+
+
+def _infer_video_label(url, solution_name=''):
+    hay = f'{solution_name} {url}'.lower()
+    if 'teams.microsoft.com' in hay or 'teams.live.com' in hay or 'microsoft teams' in hay:
+        return 'Join Teams'
+    if 'meet.google.com' in hay or 'google meet' in hay or 'hangoutsmeet' in hay:
+        return 'Join Meet'
+    if 'zoom.us' in hay or 'zoom' in hay:
+        return 'Join Zoom'
+    if 'webex.com' in hay or 'webex' in hay:
+        return 'Join Webex'
+    return 'Join call'
+
+
+def _clean_single_line(val, max_len=120):
+    if val is None:
+        return ''
+    s = re.sub(r'[\r\n\u2028\u2029\t]+', ' ', str(val)).strip()
+    s = re.sub(r'\s{2,}', ' ', s)
+    return s[:max_len]
+
+
+def _extract_meeting_join_info(raw):
+    location = str(raw.get('location') or '').strip()
+    description = str(raw.get('description') or '')
+    conf = raw.get('conferenceData') if isinstance(raw.get('conferenceData'), dict) else {}
+    solution = conf.get('conferenceSolution') if isinstance(conf.get('conferenceSolution'), dict) else {}
+    solution_name = str(solution.get('name') or '').strip()
+    entry_points = conf.get('entryPoints') if isinstance(conf.get('entryPoints'), list) else []
+
+    video_url = _safe_http_url(raw.get('video_url') or raw.get('videoUrl') or '')
+    meeting_code = _clean_single_line(raw.get('meeting_code') or raw.get('meetingCode') or '', 48)
+    passcode = _clean_single_line(raw.get('passcode') or '', 48)
+    dial_in = _clean_single_line(raw.get('dial_in') or raw.get('dialIn') or '', 96)
+
+    for ep in entry_points:
+        if not isinstance(ep, dict):
+            continue
+        ep_type = str(ep.get('entryPointType') or '').lower()
+        if ep_type == 'video':
+            if not video_url:
+                video_url = _safe_http_url(ep.get('uri') or '')
+            if not meeting_code and ep.get('meetingCode'):
+                meeting_code = _clean_single_line(ep.get('meetingCode'), 48)
+            if not passcode and (ep.get('passcode') or ep.get('pin')):
+                passcode = _clean_single_line(ep.get('passcode') or ep.get('pin'), 48)
+        elif ep_type == 'phone' and not dial_in:
+            phone_lbl = _clean_single_line(ep.get('label') or str(ep.get('uri') or '').replace('tel:', ''), 48)
+            phone_pin = _clean_single_line(ep.get('pin') or '', 32)
+            if phone_lbl and phone_pin:
+                dial_in = f'{phone_lbl} (PIN {phone_pin})'
+            elif phone_lbl:
+                dial_in = phone_lbl
+
+    if not video_url:
+        video_url = _safe_http_url(raw.get('hangoutLink') or raw.get('hangout_link') or '')
+
+    if not video_url:
+        for text_src in (location, description):
+            if not text_src:
+                continue
+            m = VIDEO_URL_RE.search(text_src)
+            if m:
+                video_url = _safe_http_url(m.group(0))
+                if video_url:
+                    break
+
+    if description:
+        if not meeting_code:
+            m_id = MEETING_ID_RE.search(description)
+            if m_id:
+                meeting_code = _clean_single_line(m_id.group(1), 48)
+        if not passcode:
+            m_pc = PASSCODE_RE.search(description)
+            if m_pc:
+                passcode = _clean_single_line(m_pc.group(1), 48)
+
+    raw_label = _clean_single_line(raw.get('video_label') or raw.get('videoLabel') or '', 32)
+    video_label = raw_label if (raw_label and video_url) else (_infer_video_label(video_url, solution_name) if video_url else '')
+    html_link = _safe_http_url(raw.get('html_link') or raw.get('htmlLink') or '')
+
+    org_raw = raw.get('organizer')
+    if isinstance(org_raw, dict):
+        organizer = _clean_single_line(org_raw.get('displayName') or org_raw.get('email') or '', 96)
+    else:
+        organizer = _clean_single_line(org_raw or '', 96)
+
+    return {
+        'video_url': video_url,
+        'video_label': video_label,
+        'meeting_code': meeting_code,
+        'passcode': passcode,
+        'dial_in': dial_in,
+        'html_link': html_link,
+        'organizer': organizer,
+    }
+
+
 def _normalize_calendar_event(raw):
     if not isinstance(raw, dict):
         return None
@@ -1116,6 +1234,7 @@ def _normalize_calendar_event(raw):
     attendee_count = raw.get('attendee_count')
     if not isinstance(attendee_count, int):
         attendee_count = len(attendees)
+    join_info = _extract_meeting_join_info(raw)
     return {
         'event_id': event_id,
         'calendar_id': calendar_id,
@@ -1127,6 +1246,13 @@ def _normalize_calendar_event(raw):
         'attendees': attendees,
         'attendee_count': attendee_count,
         'status': status,
+        'video_url': join_info['video_url'],
+        'video_label': join_info['video_label'],
+        'meeting_code': join_info['meeting_code'],
+        'passcode': join_info['passcode'],
+        'dial_in': join_info['dial_in'],
+        'html_link': join_info['html_link'],
+        'organizer': join_info['organizer'],
     }
 
 
@@ -1316,10 +1442,14 @@ def default_calendar_sync_runner(root, window_days=10):
         raise CalendarSyncError('agy CLI is not installed or not on PATH.')
     prompt = (
         f'Use Executor Google Calendar read-only tools to list upcoming events for the next {window_days} days '
-        'in America/Detroit timezone. Return ONLY raw JSON with shape '
+        'in America/Detroit timezone. For each event extract video call join URLs (from conferenceData.entryPoints, '
+        'hangoutLink, location, or description for Teams/Meet/Zoom/Webex), meeting ID, passcode, dial-in phone+PIN, '
+        'organizer, and htmlLink. Return ONLY raw JSON with shape '
         '{"synced_at": "<ISO timestamp>", "window_days": '
         f'{window_days}, "events": [{{"event_id": "...", "calendar_id": "primary", "title": "...", '
         '"start": "<ISO>", "end": "<ISO>", "all_day": false, "location": "...", '
+        '"video_url": "...", "video_label": "...", "meeting_code": "...", "passcode": "...", '
+        '"dial_in": "...", "html_link": "...", "organizer": "...", '
         '"attendees": ["..."], "status": "confirmed"}}]}. No prose.'
     )
     settings = '{"permissions":{"allow":["mcp(*)","mcp(executor)","mcp(executor:*)"]}}'
@@ -2424,24 +2554,46 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
     for day in sliced:
         rows = []
         for ev in day['events']:
+            video_url = ev.get('video_url') or ''
+            video_label = ev.get('video_label') or 'Join call'
             meta = []
-            if ev.get('location'):
-                meta.append(e(ev['location']))
+            loc = ev.get('location') or ''
+            if loc and not (video_url and loc.lower() in ('microsoft teams meeting', 'google meet', 'zoom meeting')):
+                meta.append(e(loc))
             att_count = ev.get('attendee_count') or 0
             if att_count:
                 meta.append(f'{att_count} attendee' + ('' if att_count == 1 else 's'))
+            if ev.get('meeting_code'):
+                code_str = f'ID {e(ev["meeting_code"])}'
+                if ev.get('passcode'):
+                    code_str += f' · Passcode {e(ev["passcode"])}'
+                meta.append(code_str)
+            elif ev.get('passcode'):
+                meta.append(f'Passcode {e(ev["passcode"])}')
+            if ev.get('dial_in'):
+                meta.append(f'Dial-in {e(ev["dial_in"])}')
+            if ev.get('html_link'):
+                meta.append(
+                    f'<a href="{e(ev["html_link"])}" target="_blank" rel="noopener noreferrer">Calendar</a>'
+                )
             meta_html = f'<div class="cal-event-meta">{" · ".join(meta)}</div>' if meta else ''
 
+            actions = []
+            if video_url:
+                actions.append(
+                    f'<a class="btn btn-primary btn-sm cal-join-btn" href="{e(video_url)}" '
+                    f'target="_blank" rel="noopener noreferrer">{e(video_label)}</a>'
+                )
+
             note_name = ev.get('note_name') or ''
-            note_btn = ''
             if note_name:
-                note_btn = (
+                actions.append(
                     f'<button type="button" class="btn btn-sm js-calendar-note" '
                     f'data-note-name="{e(note_name)}">Open note</button>'
                 )
             elif not read_only:
                 att_json = json.dumps(ev.get('attendees') or [], ensure_ascii=False)
-                note_btn = (
+                actions.append(
                     f'<button type="button" class="btn btn-sm js-calendar-note" '
                     f'data-event-id="{e(ev.get("event_id") or "")}" '
                     f'data-calendar-id="{e(ev.get("calendar_id") or "primary")}" '
@@ -2450,6 +2602,7 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
                     f'data-date="{e(ev.get("day_key") or "")}" '
                     f'data-attendees="{e(att_json)}">+ Note</button>'
                 )
+            actions_html = f'<div class="cal-event-actions">{"".join(actions)}</div>' if actions else ''
 
             rows.append(
                 '<div class="cal-event-row">'
@@ -2460,7 +2613,7 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
                 f'{meta_html}'
                 '</div>'
                 '</div>'
-                f'{note_btn}'
+                f'{actions_html}'
                 '</div>'
             )
         parts.append(
@@ -2589,7 +2742,8 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '<nav class="rail-nav" role="tablist" aria-label="Workspace views">'
         f'<button type="button" class="rail-tab active" data-view="today" role="tab" aria-selected="true"><span>Today</span><span class="rail-count">{counts["needs_bryan"]}</span></button>'
         f'<button type="button" class="rail-tab" data-view="commitments" role="tab" aria-selected="false"><span>Commitments</span><span class="rail-count">{active_total}</span></button>'
-        f'<button type="button" class="rail-tab" data-view="calendar-notes" role="tab" aria-selected="false"><span>Calendar &amp; Notes</span><span class="rail-count">{len(cal_data["events"])}</span></button>'
+        f'<button type="button" class="rail-tab" data-view="calendar" role="tab" aria-selected="false"><span>Calendar</span><span class="rail-count">{len(cal_data["events"])}</span></button>'
+        f'<button type="button" class="rail-tab" data-view="notes" role="tab" aria-selected="false"><span>Notes</span><span class="rail-count">{len(notes_data["notes"]) + len(meetings_data["meetings"])}</span></button>'
         f'<button type="button" class="rail-tab" data-view="team-jobs" role="tab" aria-selected="false"><span>Team &amp; Jobs</span><span class="rail-count">{len(dir_data["directory"])}</span></button>'
         '</nav>'
         '</div>'
@@ -2813,7 +2967,20 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '</div>'
     )
 
-    # View 3: Calendar & Notes
+    # View 3: Calendar
+    calendar_view = (
+        '<div class="view-pane hidden" data-view="calendar">'
+        '<section class="card">'
+        '<div class="panel-head">'
+        '<div class="panel-title-group"><h2>Calendar</h2><span class="badge badge-neutral">1-min alerts on</span></div>'
+        f'<div class="panel-actions"><span class="panel-sub">{cal_synced_sub}</span>{cal_sync_btn}</div>'
+        '</div>'
+        f'{_render_calendar_card_body(cal_data, read_only=read_only)}'
+        '</section>'
+        '</div>'
+    )
+
+    # View 4: Notes
     meeting_note_parts = []
     if meetings_data['skipped_symlinks']:
         cnt = meetings_data['skipped_symlinks']
@@ -2856,29 +3023,22 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             )
         notes_parts.append('<ul class="note-list">' + ''.join(note_rows) + '</ul>')
 
-    calendar_notes_view = (
-        '<div class="view-pane hidden" data-view="calendar-notes">'
-        '<section class="card">'
-        '<div class="panel-head">'
-        '<div class="panel-title-group"><h2>Upcoming schedule</h2></div>'
-        f'<div class="panel-actions"><span class="panel-sub">{cal_synced_sub}</span>{cal_sync_btn}</div>'
-        '</div>'
-        f'{_render_calendar_card_body(cal_data, read_only=read_only)}'
-        '</section>'
+    notes_view = (
+        '<div class="view-pane hidden" data-view="notes">'
         '<div class="today-grid">'
+        '<section class="card" id="notes">'
+        '<div class="panel-head">'
+        f'<div class="panel-title-group"><h2>Private notes</h2><span class="badge badge-neutral">{len(notes_data["notes"])}</span></div>'
+        '<span class="panel-sub">memory/private/*.md</span>'
+        '</div>'
+        f'{"".join(notes_parts)}'
+        '</section>'
         '<section class="card">'
         '<div class="panel-head">'
         f'<div class="panel-title-group"><h3>Meeting notes</h3><span class="badge badge-neutral">{len(meetings_data["meetings"])}</span></div>'
         '<span class="panel-sub">memory/private/meetings/*.md</span>'
         '</div>'
         f'{"".join(meeting_note_parts)}'
-        '</section>'
-        '<section class="card" id="notes">'
-        '<div class="panel-head">'
-        f'<div class="panel-title-group"><h3>Private notes</h3><span class="badge badge-neutral">{len(notes_data["notes"])}</span></div>'
-        '<span class="panel-sub">memory/private/*.md</span>'
-        '</div>'
-        f'{"".join(notes_parts)}'
         '</section>'
         '</div>'
         '</div>'
@@ -2989,11 +3149,13 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '<div class="cockpit-shell">\n'
         f'{left_rail}\n'
         '<main class="center-pane">\n'
+        '<div id="meeting-alert-banner" class="meeting-alert hidden" role="alert" aria-live="assertive"></div>\n'
         '<div id="commitments-feedback" class="feedback hidden"></div>\n'
         '<div id="calendar-feedback" class="feedback hidden"></div>\n'
         f'{today_view}\n'
         f'{commitments_view}\n'
-        f'{calendar_notes_view}\n'
+        f'{calendar_view}\n'
+        f'{notes_view}\n'
         f'{team_jobs_view}\n'
         '</main>\n'
         f'{chat_pane}\n'

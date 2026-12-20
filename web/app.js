@@ -1260,6 +1260,203 @@
     });
   }
 
+  // Shared browser tab badge controller (unread messages, waiting threads, imminent meetings)
+  var baseTitle = document.title || 'Staff dashboard';
+  var badgeState = {
+    unread: 0,
+    waiting: false,
+    meetingTitle: ''
+  };
+
+  function updateTabBadge() {
+    var showBadge = badgeState.unread > 0 || badgeState.waiting || Boolean(badgeState.meetingTitle);
+    if (badgeState.meetingTitle) {
+      document.title = '(JOIN) ' + badgeState.meetingTitle + ' - ' + baseTitle;
+    } else if (badgeState.unread > 0) {
+      document.title = '(' + badgeState.unread + ') ' + baseTitle;
+    } else if (badgeState.waiting) {
+      document.title = '(!) ' + baseTitle;
+    } else {
+      document.title = baseTitle;
+    }
+    var svgLink = document.getElementById('favicon-svg');
+    if (svgLink) {
+      var nextSvg = showBadge ? '/favicon-unread.svg' : '/favicon.svg';
+      if (svgLink.getAttribute('href') !== nextSvg) {
+        svgLink.setAttribute('href', nextSvg);
+      }
+    }
+    var pngLink = document.getElementById('favicon-png');
+    if (pngLink) {
+      var nextPng = showBadge ? '/favicon-unread.png' : '/favicon.png';
+      if (pngLink.getAttribute('href') !== nextPng) {
+        pngLink.setAttribute('href', nextPng);
+      }
+    }
+  }
+
+  // 1-minute-before-meeting reminder monitor
+  var meetingAlertBanner = document.getElementById('meeting-alert-banner');
+  if (meetingAlertBanner) {
+    var cachedCalEvents = [];
+    var alertedMeetings = {};
+    var dismissedMeetings = {};
+
+    function playMeetingChime() {
+      try {
+        var AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        var ctx = new AudioCtx();
+        var now = ctx.currentTime;
+        [660, 880].forEach(function (freq, idx) {
+          var osc = ctx.createOscillator();
+          var gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.16);
+          gain.gain.setValueAtTime(0.08, now + idx * 0.16);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.16 + 0.25);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.16);
+          osc.stop(now + idx * 0.16 + 0.26);
+        });
+      } catch (_err) {
+        // Ignore if browser blocks audio
+      }
+    }
+
+    function meetingKey(ev) {
+      return String(ev.event_id || ev.title || '') + '@' + String(ev.start || '');
+    }
+
+    function evaluateMeetingAlerts() {
+      var nowMs = Date.now();
+      var active = [];
+      cachedCalEvents.forEach(function (ev) {
+        if (!ev || ev.all_day || !ev.start) return;
+        var startMs = Date.parse(ev.start);
+        if (!isFinite(startMs)) return;
+        var endMs = ev.end ? Date.parse(ev.end) : (startMs + 30 * 60 * 1000);
+        if (!isFinite(endMs) || endMs <= startMs) endMs = startMs + 30 * 60 * 1000;
+        var msUntil = startMs - nowMs;
+        var msSince = nowMs - startMs;
+        var maxAfter = Math.min(5 * 60 * 1000, endMs - startMs);
+        if (msUntil <= 60 * 1000 && msSince <= maxAfter) {
+          var key = meetingKey(ev);
+          if (!dismissedMeetings[key]) {
+            active.push({ ev: ev, key: key, msUntil: msUntil, msSince: msSince });
+          }
+        }
+      });
+
+      clearChildren(meetingAlertBanner);
+      if (!active.length) {
+        meetingAlertBanner.classList.add('hidden');
+        if (badgeState.meetingTitle) {
+          badgeState.meetingTitle = '';
+          updateTabBadge();
+        }
+        return;
+      }
+
+      meetingAlertBanner.classList.remove('hidden');
+      var newlyAlerted = false;
+      active.forEach(function (item) {
+        var ev = item.ev;
+        if (!alertedMeetings[item.key]) {
+          alertedMeetings[item.key] = true;
+          newlyAlerted = true;
+          if (typeof window.Notification !== 'undefined' && window.Notification.permission === 'granted') {
+            try {
+              new window.Notification('Meeting starting in 1 minute', {
+                body: ev.title + (ev.video_url ? ' — click Join in Staff dashboard' : '')
+              });
+            } catch (_err) {
+              // Ignore notification errors
+            }
+          }
+        }
+
+        var card = document.createElement('div');
+        card.className = 'meeting-alert-item';
+
+        var info = document.createElement('div');
+        info.className = 'meeting-alert-info';
+
+        var timing = '';
+        if (item.msUntil > 5000) {
+          timing = 'Starts in ' + Math.ceil(item.msUntil / 1000) + 's';
+        } else if (item.msUntil > -30000) {
+          timing = 'Starting now';
+        } else {
+          timing = 'Started ' + Math.max(1, Math.floor(item.msSince / 60000)) + 'm ago';
+        }
+
+        var titleEl = document.createElement('div');
+        titleEl.className = 'meeting-alert-title';
+        titleEl.textContent = timing + ': ' + (ev.title || 'Meeting');
+        info.appendChild(titleEl);
+
+        var bits = [];
+        if (ev.time_label) bits.push(ev.time_label);
+        if (ev.meeting_code) bits.push('ID ' + ev.meeting_code);
+        if (ev.passcode) bits.push('Passcode ' + ev.passcode);
+        if (ev.dial_in) bits.push('Dial-in ' + ev.dial_in);
+        if (bits.length) {
+          var sub = document.createElement('div');
+          sub.className = 'meeting-alert-sub';
+          sub.textContent = bits.join(' · ');
+          info.appendChild(sub);
+        }
+        card.appendChild(info);
+
+        var actions = document.createElement('div');
+        actions.className = 'meeting-alert-actions';
+        if (ev.video_url) {
+          var joinA = document.createElement('a');
+          joinA.className = 'btn btn-primary btn-sm cal-join-btn';
+          joinA.href = ev.video_url;
+          joinA.target = '_blank';
+          joinA.rel = 'noopener noreferrer';
+          joinA.textContent = ev.video_label || 'Join call';
+          actions.appendChild(joinA);
+        }
+        var dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'btn btn-sm';
+        dismissBtn.textContent = 'Dismiss';
+        dismissBtn.addEventListener('click', function () {
+          dismissedMeetings[item.key] = true;
+          evaluateMeetingAlerts();
+        });
+        actions.appendChild(dismissBtn);
+        card.appendChild(actions);
+
+        meetingAlertBanner.appendChild(card);
+      });
+
+      if (newlyAlerted) {
+        playMeetingChime();
+      }
+      badgeState.meetingTitle = active[0].ev.title || 'Meeting';
+      updateTabBadge();
+    }
+
+    async function refreshCalendarForAlerts() {
+      try {
+        var data = await getJson('/api/calendar');
+        cachedCalEvents = Array.isArray(data.events) ? data.events : [];
+        evaluateMeetingAlerts();
+      } catch (_err) {
+        // Ignore transient calendar poll errors
+      }
+    }
+
+    refreshCalendarForAlerts();
+    setInterval(evaluateMeetingAlerts, 10000);
+    setInterval(refreshCalendarForAlerts, 300000);
+  }
+
   // Persistent Right T3-backed Chat Pane
   var chatPanel = document.getElementById('chat');
   var focusChatRoleImpl = null;
@@ -1283,8 +1480,6 @@
     var chatSendBtn = document.getElementById('chat-send-btn');
 
     var activeRole = chatPanel.dataset.defaultRole || '';
-    var baseTitle = document.title || 'Staff dashboard';
-    var unreadCount = 0;
     var pollTimer = null;
     var tickTimer = null;
     var requestSeq = 0;
@@ -1294,37 +1489,16 @@
     var lastAssistantKeyByRole = {};
     var waitingRoles = {};
 
-    function updateTabBadge() {
-      var hasWaiting = Object.keys(waitingRoles).some(function (r) {
+    function syncChatBadgeState() {
+      badgeState.waiting = Object.keys(waitingRoles).some(function (r) {
         return Boolean(waitingRoles[r]);
       });
-      var showBadge = unreadCount > 0 || hasWaiting;
-      if (unreadCount > 0) {
-        document.title = '(' + unreadCount + ') ' + baseTitle;
-      } else if (hasWaiting) {
-        document.title = '(!) ' + baseTitle;
-      } else {
-        document.title = baseTitle;
-      }
-      var svgLink = document.getElementById('favicon-svg');
-      if (svgLink) {
-        var nextSvg = showBadge ? '/favicon-unread.svg' : '/favicon.svg';
-        if (svgLink.getAttribute('href') !== nextSvg) {
-          svgLink.setAttribute('href', nextSvg);
-        }
-      }
-      var pngLink = document.getElementById('favicon-png');
-      if (pngLink) {
-        var nextPng = showBadge ? '/favicon-unread.png' : '/favicon.png';
-        if (pngLink.getAttribute('href') !== nextPng) {
-          pngLink.setAttribute('href', nextPng);
-        }
-      }
+      updateTabBadge();
     }
 
     function clearUnreadBadge() {
-      if (unreadCount !== 0) {
-        unreadCount = 0;
+      if (badgeState.unread !== 0) {
+        badgeState.unread = 0;
         updateTabBadge();
       }
     }
@@ -1704,12 +1878,12 @@
           var prevAsstKey = lastAssistantKeyByRole[role];
           if (hasPrevKey && currentAsstKey && currentAsstKey !== prevAsstKey) {
             if (document.hidden || !document.hasFocus()) {
-              unreadCount += 1;
+              badgeState.unread += 1;
             }
           }
           lastAssistantKeyByRole[role] = currentAsstKey;
         }
-        updateTabBadge();
+        syncChatBadgeState();
 
         var lastMsg = nextMsgs.length ? nextMsgs[nextMsgs.length - 1] : null;
         var nextFingerprint = (

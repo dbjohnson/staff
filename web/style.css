@@ -509,6 +509,68 @@ section.panel, .card {
   font-size: 0.76rem;
   color: var(--muted);
   margin-top: 0.1rem;
+  line-height: 1.4;
+}
+.cal-event-meta a {
+  color: var(--accent-link);
+  text-decoration: none;
+}
+.cal-event-meta a:hover {
+  text-decoration: underline;
+}
+.cal-event-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.cal-join-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.cal-join-btn:hover {
+  text-decoration: none;
+}
+
+/* Imminent meeting alert banner (1 minute before start) */
+.meeting-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-bottom: 0.75rem;
+}
+.meeting-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border, #d97706);
+  background: var(--warn-bg, #fffbeb);
+  color: var(--text);
+}
+.meeting-alert-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.meeting-alert-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.meeting-alert-sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.meeting-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
 }
 
 /* Filter bar for Commitments view */
