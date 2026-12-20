@@ -204,6 +204,43 @@ FAVICON_ICO = (
     + FAVICON_PNG
 )
 
+ICONS = {
+    'today': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>',
+    'commitments': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m9 12 2 2 4-4"/>',
+    'calendar': '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    'notes': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+    'team': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+    'chat': '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    'plus-task': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 8v8M8 12h8"/>',
+    'file-plus': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/>',
+    'file-text': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>',
+    'check': '<path d="M20 6 9 17l-5-5"/>',
+    'edit': '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    'eye': '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    'trash': '<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14Z"/><path d="M10 11v6M14 11v6"/>',
+    'refresh': '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+    'video': '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4V8Z"/>',
+    'external': '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    'image': '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+    'send': '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    'close': '<path d="M18 6 6 18M6 6l12 12"/>',
+    'bell': '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    'users-sm': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>',
+    'phone': '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92Z"/>',
+    'key': '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6M15.5 7.5 19 11"/>',
+}
+
+
+def icon_svg(name, size=15, cls=''):
+    body = ICONS.get(name, '')
+    extra = f' {cls}' if cls else ''
+    return (
+        f'<svg class="icon{extra}" width="{size}" height="{size}" viewBox="0 0 24 24" '
+        f'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" '
+        f'stroke-linejoin="round" aria-hidden="true">{body}</svg>'
+    )
+
 SECURITY_HEADERS = (
     ('Content-Security-Policy', CSP_HEADER),
     ('X-Content-Type-Options', 'nosniff'),
@@ -2789,18 +2826,22 @@ def _render_compact_commitment_row(item, today_iso, read_only=False, show_owner=
     actions = []
     if not read_only:
         actions.append(
-            f'<button type="button" class="btn btn-sm js-mark-done" data-key="{e(key)}">Mark done</button>'
+            f'<button type="button" class="btn btn-icon js-mark-done" data-key="{e(key)}" '
+            f'title="Mark done" aria-label="Mark done">{icon_svg("check", 14)}</button>'
         )
         actions.append(
-            f'<button type="button" class="btn btn-sm js-edit-commitment" data-key="{e(key)}">Edit</button>'
+            f'<button type="button" class="btn btn-icon js-edit-commitment" data-key="{e(key)}" '
+            f'title="Edit" aria-label="Edit">{icon_svg("edit", 14)}</button>'
         )
         actions.append(
-            f'<button type="button" class="btn btn-sm btn-ghost js-ask-chief" '
-            f'data-key="{e(key)}" data-action="{e(item.get("action"))}">Ask Chief</button>'
+            f'<button type="button" class="btn btn-icon btn-ghost js-ask-chief" '
+            f'data-key="{e(key)}" data-action="{e(item.get("action"))}" '
+            f'title="Ask Chief" aria-label="Ask Chief">{icon_svg("chat", 14)}</button>'
         )
     else:
         actions.append(
-            f'<button type="button" class="btn btn-sm js-edit-commitment" data-key="{e(key)}">Inspect</button>'
+            f'<button type="button" class="btn btn-icon js-edit-commitment" data-key="{e(key)}" '
+            f'title="Inspect" aria-label="Inspect">{icon_svg("eye", 14)}</button>'
         )
 
     return (
@@ -2829,51 +2870,61 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
         for ev in day['events']:
             video_url = ev.get('video_url') or ''
             video_label = ev.get('video_label') or 'Join call'
+            short_platform = video_label[5:] if video_label.lower().startswith('join ') else video_label
             meta = []
             loc = ev.get('location') or ''
             if loc and not (video_url and loc.lower() in ('microsoft teams meeting', 'google meet', 'zoom meeting')):
                 meta.append(e(loc))
             att_count = ev.get('attendee_count') or 0
             if att_count:
-                meta.append(f'{att_count} attendee' + ('' if att_count == 1 else 's'))
+                meta.append(
+                    f'<span class="meta-chip" title="{att_count} attendee' + ('' if att_count == 1 else 's') + '">'
+                    f'{icon_svg("users-sm", 12)} {att_count}</span>'
+                )
             if ev.get('meeting_code'):
-                code_str = f'ID {e(ev["meeting_code"])}'
+                code_str = f'<span class="meta-chip" title="Meeting ID">{icon_svg("key", 12)} {e(ev["meeting_code"])}'
                 if ev.get('passcode'):
-                    code_str += f' · Passcode {e(ev["passcode"])}'
+                    code_str += f' / {e(ev["passcode"])}'
+                code_str += '</span>'
                 meta.append(code_str)
             elif ev.get('passcode'):
-                meta.append(f'Passcode {e(ev["passcode"])}')
+                meta.append(f'<span class="meta-chip" title="Passcode">{icon_svg("key", 12)} {e(ev["passcode"])}</span>')
             if ev.get('dial_in'):
-                meta.append(f'Dial-in {e(ev["dial_in"])}')
+                meta.append(f'<span class="meta-chip" title="Dial-in">{icon_svg("phone", 12)} {e(ev["dial_in"])}</span>')
             if ev.get('html_link'):
                 meta.append(
-                    f'<a href="{e(ev["html_link"])}" target="_blank" rel="noopener noreferrer">Calendar</a>'
+                    f'<a class="meta-icon-link" href="{e(ev["html_link"])}" target="_blank" '
+                    f'rel="noopener noreferrer" title="Open in Google Calendar" aria-label="Open in Google Calendar">'
+                    f'{icon_svg("external", 12)}</a>'
                 )
-            meta_html = f'<div class="cal-event-meta">{" · ".join(meta)}</div>' if meta else ''
+            meta_html = f'<div class="cal-event-meta">{"".join(meta)}</div>' if meta else ''
 
             actions = []
             if video_url:
                 actions.append(
                     f'<a class="btn btn-primary btn-sm cal-join-btn" href="{e(video_url)}" '
-                    f'target="_blank" rel="noopener noreferrer">{e(video_label)}</a>'
+                    f'target="_blank" rel="noopener noreferrer" title="{e(video_label)}" aria-label="{e(video_label)}">'
+                    f'{icon_svg("video", 14)}<span>{e(short_platform)}</span></a>'
                 )
 
             note_name = ev.get('note_name') or ''
             if note_name:
                 actions.append(
-                    f'<button type="button" class="btn btn-sm js-calendar-note" '
-                    f'data-note-name="{e(note_name)}">Open note</button>'
+                    f'<button type="button" class="btn btn-icon btn-accent-tint js-calendar-note" '
+                    f'data-note-name="{e(note_name)}" title="Open meeting note" aria-label="Open meeting note">'
+                    f'{icon_svg("file-text", 14)}</button>'
                 )
             elif not read_only:
                 att_json = json.dumps(ev.get('attendees') or [], ensure_ascii=False)
                 actions.append(
-                    f'<button type="button" class="btn btn-sm js-calendar-note" '
+                    f'<button type="button" class="btn btn-icon js-calendar-note" '
                     f'data-event-id="{e(ev.get("event_id") or "")}" '
                     f'data-calendar-id="{e(ev.get("calendar_id") or "primary")}" '
                     f'data-title="{e(ev.get("title") or "")}" '
                     f'data-start="{e(ev.get("start") or "")}" '
                     f'data-date="{e(ev.get("day_key") or "")}" '
-                    f'data-attendees="{e(att_json)}">+ Note</button>'
+                    f'data-attendees="{e(att_json)}" title="Add meeting note" aria-label="Add meeting note">'
+                    f'{icon_svg("file-plus", 14)}</button>'
                 )
             actions_html = f'<div class="cal-event-actions">{"".join(actions)}</div>' if actions else ''
 
@@ -2927,13 +2978,12 @@ def render_chat_pane(directory_rows, read_only=False):
             '<div id="chat-attachments" class="chat-attachments hidden"></div>'
             '<form id="chat-form" class="chat-composer">'
             '<input type="file" id="chat-file-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden">'
-            '<textarea id="chat-input" name="message" placeholder="Message selected staff thread (drop or paste screenshots, Cmd/Ctrl+Enter to send)..."></textarea>'
+            '<textarea id="chat-input" name="message" placeholder="Message selected staff thread (drop or paste screenshots)..."></textarea>'
             '<div class="chat-composer-bar">'
             '<div class="chat-composer-tools">'
-            '<button type="button" id="chat-attach-btn" class="btn btn-sm">+ Image</button>'
-            '<span class="panel-sub">Drop or paste screenshots</span>'
+            f'<button type="button" id="chat-attach-btn" class="btn btn-icon" title="Attach screenshot" aria-label="Attach screenshot">{icon_svg("image", 15)}</button>'
             '</div>'
-            '<button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>'
+            f'<button type="submit" id="chat-send-btn" class="btn btn-primary btn-icon" title="Send (Cmd/Ctrl+Enter)" aria-label="Send">{icon_svg("send", 15)}</button>'
             '</div>'
             '</form>'
             '</div>'
@@ -2949,8 +2999,8 @@ def render_chat_pane(directory_rows, read_only=False):
         f'<aside class="chat-pane" id="chat" data-default-role="{e(default_role)}">'
         '<div class="chat-pane-head">'
         '<div class="chat-pane-top">'
-        '<h2>Staff chat</h2>'
-        '<button type="button" id="chat-refresh-btn" class="btn btn-sm">Refresh</button>'
+        f'<h2 class="title-with-icon">{icon_svg("chat", 16)}<span>Staff chat</span></h2>'
+        f'<button type="button" id="chat-refresh-btn" class="btn btn-icon" title="Refresh chat" aria-label="Refresh chat">{icon_svg("refresh", 14)}</button>'
         '</div>'
         f'<div class="chat-tabs" role="tablist">{"".join(tabs)}</div>'
         '<div class="chat-meta">'
@@ -2995,9 +3045,9 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     if not read_only:
         rail_actions = (
             '<div class="rail-bottom">'
-            '<button type="button" id="rail-add-commitment" class="btn btn-primary rail-btn">+ Add commitment</button>'
-            '<button type="button" id="rail-new-meeting" class="btn rail-btn">+ Meeting note</button>'
-            '<button type="button" class="btn rail-btn js-sync-calendar">Sync calendar</button>'
+            f'<button type="button" id="rail-add-commitment" class="btn btn-primary btn-icon rail-icon-btn" title="Add commitment" aria-label="Add commitment">{icon_svg("plus-task", 16)}</button>'
+            f'<button type="button" id="rail-new-meeting" class="btn btn-icon rail-icon-btn" title="New meeting note" aria-label="New meeting note">{icon_svg("file-plus", 16)}</button>'
+            f'<button type="button" class="btn btn-icon rail-icon-btn js-sync-calendar" title="Sync calendar" aria-label="Sync calendar">{icon_svg("refresh", 16)}</button>'
             '</div>'
         )
     left_rail = (
@@ -3012,17 +3062,17 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '</div>'
         '</div>'
         '<div class="rail-clock">'
-        f'<span id="rail-clock-time" class="rail-clock-time tabular">{e(clock_short)}</span>'
+        f'<span class="rail-clock-row">{icon_svg("clock", 13)}<span id="rail-clock-time" class="rail-clock-time tabular">{e(clock_short)}</span></span>'
         '<span class="rail-clock-tz">America/Detroit</span>'
         '</div>'
         '</div>'
         '<nav class="rail-nav" role="tablist" aria-label="Workspace views">'
-        f'<button type="button" class="rail-tab active" data-view="today" role="tab" aria-selected="true"><span>Today</span><span class="rail-count">{counts["needs_bryan"]}</span></button>'
-        f'<button type="button" class="rail-tab" data-view="commitments" role="tab" aria-selected="false"><span>Commitments</span><span class="rail-count">{active_total}</span></button>'
-        f'<button type="button" class="rail-tab" data-view="calendar" role="tab" aria-selected="false"><span>Calendar</span><span class="rail-count">{len(cal_data["events"])}</span></button>'
-        f'<button type="button" class="rail-tab" data-view="notes" role="tab" aria-selected="false"><span>Notes</span><span class="rail-count">{len(notes_data["notes"]) + len(meetings_data["meetings"])}</span></button>'
-        f'<button type="button" class="rail-tab" data-view="team-jobs" role="tab" aria-selected="false"><span>Team &amp; Jobs</span><span class="rail-count">{len(dir_data["directory"])}</span></button>'
-        '<button type="button" class="rail-tab rail-tab-chat" data-view="chat" role="tab" aria-selected="false"><span>Chat</span><span id="mobile-chat-badge" class="rail-count hidden">0</span></button>'
+        f'<button type="button" class="rail-tab active" data-view="today" role="tab" aria-selected="true"><span class="rail-tab-label">{icon_svg("today", 15)}<span>Today</span></span><span class="rail-count">{counts["needs_bryan"]}</span></button>'
+        f'<button type="button" class="rail-tab" data-view="commitments" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("commitments", 15)}<span>Commitments</span></span><span class="rail-count">{active_total}</span></button>'
+        f'<button type="button" class="rail-tab" data-view="calendar" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("calendar", 15)}<span>Calendar</span></span><span class="rail-count">{len(cal_data["events"])}</span></button>'
+        f'<button type="button" class="rail-tab" data-view="notes" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("notes", 15)}<span>Notes</span></span><span class="rail-count">{len(notes_data["notes"]) + len(meetings_data["meetings"])}</span></button>'
+        f'<button type="button" class="rail-tab" data-view="team-jobs" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("team", 15)}<span>Team</span></span><span class="rail-count">{len(dir_data["directory"])}</span></button>'
+        f'<button type="button" class="rail-tab rail-tab-chat" data-view="chat" role="tab" aria-selected="false"><span class="rail-tab-label">{icon_svg("chat", 15)}<span>Chat</span></span><span id="mobile-chat-badge" class="rail-count hidden">0</span></button>'
         '</nav>'
         '</div>'
         f'{rail_actions}'
@@ -3064,7 +3114,11 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             else '<div class="empty-state">No items waiting on others.</div>'
         )
 
-    cal_sync_btn = '' if read_only else '<button type="button" class="btn btn-sm js-sync-calendar">Sync</button>'
+    cal_sync_btn = (
+        ''
+        if read_only
+        else f'<button type="button" class="btn btn-icon js-sync-calendar" title="Sync calendar" aria-label="Sync calendar">{icon_svg("refresh", 14)}</button>'
+    )
     cal_synced_sub = (
         f'Synced {e(cal_data["synced_at_formatted"])}'
         if cal_data.get('synced_at_formatted')
@@ -3078,7 +3132,11 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     else:
         priorities_body = '<div class="empty-state">No priorities file found at .staff/priorities.md.</div>'
 
-    prio_edit_btn = '' if read_only else '<button type="button" id="priorities-edit-btn" class="btn btn-sm">Edit</button>'
+    prio_edit_btn = (
+        ''
+        if read_only
+        else f'<button type="button" id="priorities-edit-btn" class="btn btn-icon" title="Edit priorities" aria-label="Edit priorities">{icon_svg("edit", 14)}</button>'
+    )
     prio_editor_html = ''
     if not read_only:
         prio_editor_html = (
@@ -3159,13 +3217,13 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             actions_cell = ''
             if not read_only:
                 done_btn = (
-                    f'<button type="button" class="btn btn-sm js-mark-done" data-key="{e(key)}">Mark done</button>'
+                    f'<button type="button" class="btn btn-icon js-mark-done" data-key="{e(key)}" title="Mark done" aria-label="Mark done">{icon_svg("check", 14)}</button>'
                     if is_active
                     else ''
                 )
                 actions_cell = (
                     '<td><div class="row-actions">'
-                    f'<button type="button" class="btn btn-sm js-edit-commitment" data-key="{e(key)}">Edit</button>'
+                    f'<button type="button" class="btn btn-icon js-edit-commitment" data-key="{e(key)}" title="Edit" aria-label="Edit">{icon_svg("edit", 14)}</button>'
                     f'{done_btn}'
                     '</div></td>'
                 )
@@ -3250,7 +3308,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '<div class="view-pane hidden" data-view="calendar">'
         '<section class="card">'
         '<div class="panel-head">'
-        '<div class="panel-title-group"><h2>Calendar</h2><span class="badge badge-neutral">1-min alerts on</span></div>'
+        f'<div class="panel-title-group"><h2>Calendar</h2><span class="badge badge-neutral badge-with-icon" title="1-minute meeting alerts active">{icon_svg("bell", 12)} 1m</span></div>'
         f'<div class="panel-actions"><span class="panel-sub">{cal_synced_sub}</span>{cal_sync_btn}</div>'
         '</div>'
         f'{_render_calendar_card_body(cal_data, read_only=read_only)}'
@@ -3273,11 +3331,11 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             del_btn = (
                 ''
                 if read_only
-                else f'<button type="button" class="btn btn-sm btn-danger js-delete-meeting-note" data-meeting-name="{e(m["name"])}">Delete</button>'
+                else f'<button type="button" class="btn btn-icon btn-danger js-delete-meeting-note" data-meeting-name="{e(m["name"])}" title="Delete meeting note" aria-label="Delete meeting note">{icon_svg("trash", 14)}</button>'
             )
             m_rows.append(
                 '<li>'
-                f'<button type="button" class="btn btn-ghost btn-sm js-open-meeting-note mono" data-meeting-name="{e(m["name"])}">{e(m["name"])}</button>'
+                f'<button type="button" class="btn btn-ghost btn-sm js-open-meeting-note mono" data-meeting-name="{e(m["name"])}">{icon_svg("file-text", 13)}{e(m["name"])}</button>'
                 f'<div class="note-row-meta"><span class="muted">{e(m["title"])} · <span class="mono tabular">{e(m["modified"])}</span></span>{del_btn}</div>'
                 '</li>'
             )
@@ -3301,11 +3359,11 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             del_btn = (
                 ''
                 if read_only
-                else f'<button type="button" class="btn btn-sm btn-danger js-delete-note" data-note-name="{e(note["name"])}">Delete</button>'
+                else f'<button type="button" class="btn btn-icon btn-danger js-delete-note" data-note-name="{e(note["name"])}" title="Delete note" aria-label="Delete note">{icon_svg("trash", 14)}</button>'
             )
             note_rows.append(
                 '<li>'
-                f'<a class="mono" href="{e(href)}">{e(note["name"])}</a>'
+                f'<a class="mono note-link-icon" href="{e(href)}">{icon_svg("file-text", 13)}{e(note["name"])}</a>'
                 f'<div class="note-row-meta"><span class="muted mono tabular">{e(note["modified"])} · {note["size"]} bytes</span>{del_btn}</div>'
                 '</li>'
             )
@@ -3423,7 +3481,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '</div>'
         '<div class="panel-actions">'
         '<div id="slide-drawer-actions" class="panel-actions"></div>'
-        '<button type="button" id="slide-drawer-close" class="btn btn-sm">Close</button>'
+        f'<button type="button" id="slide-drawer-close" class="btn btn-icon" title="Close" aria-label="Close">{icon_svg("close", 15)}</button>'
         '</div>'
         '</div>'
         '<div id="slide-drawer-body" class="slide-drawer-body"></div>'
@@ -3575,8 +3633,8 @@ def render_note_page(root, raw_name, now=None, read_only=False, csrf_token='', a
         ''
         if read_only
         else (
-            f'<button type="button" id="note-edit-btn" class="btn btn-sm" data-note-name="{e(note["name"])}">Edit</button>'
-            f'<button type="button" id="note-delete-btn" class="btn btn-sm btn-danger" data-note-name="{e(note["name"])}">Delete</button>'
+            f'<button type="button" id="note-edit-btn" class="btn btn-icon" data-note-name="{e(note["name"])}" title="Edit note" aria-label="Edit note">{icon_svg("edit", 14)}</button>'
+            f'<button type="button" id="note-delete-btn" class="btn btn-icon btn-danger" data-note-name="{e(note["name"])}" title="Delete note" aria-label="Delete note">{icon_svg("trash", 14)}</button>'
         )
     )
     editor_html = ''

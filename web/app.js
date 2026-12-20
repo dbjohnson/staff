@@ -30,6 +30,25 @@
     }
   }
 
+  var SVG_ICONS = {
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    trash: '<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14Z"/><path d="M10 11v6M14 11v6"/>',
+    external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    close: '<path d="M18 6 6 18M6 6l12 12"/>',
+    video: '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4V8Z"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'
+  };
+
+  function setIconContent(el, name, size) {
+    var sz = size || 14;
+    el.innerHTML = (
+      '<svg class="icon" width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" ' +
+      'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+      'stroke-linejoin="round" aria-hidden="true">' + (SVG_ICONS[name] || '') + '</svg>'
+    );
+  }
+
   async function getJson(url) {
     var resp = await fetch(url, { headers: { 'Accept': 'application/json' } });
     var data = {};
@@ -211,8 +230,10 @@
   function addDrawerHeaderLink(label, href, newTab) {
     if (!drawerActions) return;
     var a = document.createElement('a');
-    a.className = 'btn btn-sm';
-    a.textContent = label;
+    a.className = 'btn btn-icon';
+    a.title = label;
+    a.setAttribute('aria-label', label);
+    setIconContent(a, 'external', 14);
     a.href = href;
     if (newTab) {
       a.target = '_blank';
@@ -333,14 +354,18 @@
         var savedContent = data.content || '';
         var editBtn = document.createElement('button');
         editBtn.type = 'button';
-        editBtn.className = 'btn btn-sm';
-        editBtn.textContent = 'Edit';
+        editBtn.className = 'btn btn-icon';
+        editBtn.title = 'Edit note';
+        editBtn.setAttribute('aria-label', 'Edit note');
+        setIconContent(editBtn, 'edit', 14);
         drawerActions.insertBefore(editBtn, drawerActions.firstChild);
 
         var delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn btn-sm btn-danger';
-        delBtn.textContent = 'Delete';
+        delBtn.className = 'btn btn-icon btn-danger';
+        delBtn.title = 'Delete note';
+        delBtn.setAttribute('aria-label', 'Delete note');
+        setIconContent(delBtn, 'trash', 14);
         delBtn.addEventListener('click', function () {
           deleteNoteWithConfirm(noteName, false, { triggerBtn: delBtn, feedbackEl: fb });
         });
@@ -459,8 +484,10 @@
 
     var delMeetingBtn = document.createElement('button');
     delMeetingBtn.type = 'button';
-    delMeetingBtn.className = 'btn btn-sm btn-danger';
-    delMeetingBtn.textContent = 'Delete';
+    delMeetingBtn.className = 'btn btn-icon btn-danger';
+    delMeetingBtn.title = 'Delete meeting note';
+    delMeetingBtn.setAttribute('aria-label', 'Delete meeting note');
+    setIconContent(delMeetingBtn, 'trash', 14);
     delMeetingBtn.addEventListener('click', function () {
       deleteNoteWithConfirm(noteName, true, { triggerBtn: delMeetingBtn, feedbackEl: fb });
     });
@@ -1204,16 +1231,19 @@
     var fb = document.getElementById('calendar-feedback');
     clearFeedback(fb);
     var allSyncBtns = Array.prototype.slice.call(document.querySelectorAll('.js-sync-calendar'));
-    allSyncBtns.forEach(function (b) { b.disabled = true; });
-    var origText = triggerBtn.textContent;
-    triggerBtn.textContent = 'Syncing...';
+    allSyncBtns.forEach(function (b) {
+      b.disabled = true;
+      b.classList.add('is-spinning');
+    });
     try {
       await postJson('/api/calendar/sync', {});
       window.location.reload();
     } catch (err) {
       showFeedback(fb, err.message, true);
-      allSyncBtns.forEach(function (b) { b.disabled = false; });
-      triggerBtn.textContent = origText;
+      allSyncBtns.forEach(function (b) {
+        b.disabled = false;
+        b.classList.remove('is-spinning');
+      });
     }
   }
 
@@ -1556,13 +1586,22 @@
           joinA.href = ev.video_url;
           joinA.target = '_blank';
           joinA.rel = 'noopener noreferrer';
-          joinA.textContent = ev.video_label || 'Join call';
+          var vLabel = ev.video_label || 'Join call';
+          var shortLbl = vLabel.toLowerCase().indexOf('join ') === 0 ? vLabel.slice(5) : vLabel;
+          joinA.title = vLabel;
+          joinA.setAttribute('aria-label', vLabel);
+          setIconContent(joinA, 'video', 14);
+          var txtSpan = document.createElement('span');
+          txtSpan.textContent = shortLbl;
+          joinA.appendChild(txtSpan);
           actions.appendChild(joinA);
         }
         var dismissBtn = document.createElement('button');
         dismissBtn.type = 'button';
-        dismissBtn.className = 'btn btn-sm';
-        dismissBtn.textContent = 'Dismiss';
+        dismissBtn.className = 'btn btn-icon';
+        dismissBtn.title = 'Dismiss reminder';
+        dismissBtn.setAttribute('aria-label', 'Dismiss reminder');
+        setIconContent(dismissBtn, 'close', 14);
         dismissBtn.addEventListener('click', function () {
           dismissedMeetings[item.key] = true;
           evaluateMeetingAlerts();
@@ -1700,8 +1739,10 @@
         act.className = 'compact-actions';
         var openBtn = document.createElement('button');
         openBtn.type = 'button';
-        openBtn.className = 'btn btn-sm';
-        openBtn.textContent = 'Reply';
+        openBtn.className = 'btn btn-icon';
+        openBtn.title = 'Reply';
+        openBtn.setAttribute('aria-label', 'Reply');
+        setIconContent(openBtn, 'chat', 14);
         openBtn.addEventListener('click', function () { focusChatRole(r); });
         act.appendChild(openBtn);
         row.appendChild(act);
@@ -1830,8 +1871,9 @@
         var rmBtn = document.createElement('button');
         rmBtn.type = 'button';
         rmBtn.className = 'chat-att-remove';
+        rmBtn.title = 'Remove image';
         rmBtn.setAttribute('aria-label', 'Remove image');
-        rmBtn.textContent = '×';
+        setIconContent(rmBtn, 'close', 13);
         rmBtn.addEventListener('click', function () {
           pendingAttachments.splice(idx, 1);
           renderAttachmentTray();
@@ -2024,7 +2066,10 @@
               a.dataset.previewLabel = f.label;
               a.target = '_blank';
               a.rel = 'noopener';
-              a.textContent = f.label;
+              setIconContent(a, 'paperclip', 12);
+              var lbl = document.createElement('span');
+              lbl.textContent = f.label;
+              a.appendChild(lbl);
               filesRow.appendChild(a);
             });
             item.appendChild(filesRow);
@@ -2391,7 +2436,6 @@
         clearFeedback(chatFeedback);
         if (chatSendBtn) {
           chatSendBtn.disabled = true;
-          chatSendBtn.textContent = 'Sending...';
         }
         var currentData = lastDataByRole[role] || { messages: [] };
         var title = currentData.title || (chatTitle ? chatTitle.textContent : role) || role;
@@ -2441,7 +2485,6 @@
         } finally {
           if (chatSendBtn) {
             chatSendBtn.disabled = false;
-            chatSendBtn.textContent = 'Send';
           }
         }
       });

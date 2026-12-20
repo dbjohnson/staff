@@ -296,7 +296,9 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('Internal review', body)
         self.assertIn('Closed commitments (1)', body)
         self.assertIn('old-task', body)
-        self.assertIn('+ Add commitment', body)
+        self.assertIn('id="rail-add-commitment"', body)
+        self.assertIn('aria-label="Add commitment"', body)
+        self.assertIn('class="icon"', body)
         self.assertIn('Mark done', body)
 
         status, headers, detail = self.request('GET', '/item/budget-signoff')
@@ -515,7 +517,7 @@ class DashboardTestCase(unittest.TestCase):
             self.assertSecurityHeaders(headers)
             self.assertNotIn('<script>', body, route)
             self.assertNotIn('<img ', body, route)
-            self.assertNotIn('<svg ', body, route)
+            self.assertNotIn('<svg onload', body, route)
             self.assertNotIn('href="javascript:', body, route)
             self.assertIn('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;', body, route)
 
@@ -723,7 +725,7 @@ class DashboardTestCase(unittest.TestCase):
         status, _, home = self.request('GET', '/', port=ro_port)
         self.assertEqual(status, 200)
         self.assertIn('Read-only', home)
-        self.assertNotIn('+ Add commitment', home)
+        self.assertNotIn('id="rail-add-commitment"', home)
         self.assertNotIn('priorities-edit-btn', home)
         self.assertNotIn('meta name="csrf-token"', home)
 
