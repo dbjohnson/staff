@@ -24,7 +24,10 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 import zlib
 from zoneinfo import ZoneInfo
 
@@ -361,6 +364,491 @@ class T3UnavailableError(Exception):
 
 class CalendarSyncError(Exception):
     """Raised when calendar sync fails or returns invalid data."""
+
+
+class NtfyError(Exception):
+    """Raised when sending an ntfy.sh push notification fails."""
+
+
+DEFAULT_NTFY_SERVER = 'https://ntfy.sh'
+NTFY_TOPIC_RE = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
+NTFY_ROLE_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,39}$')
+
+
+def _is_local_or_tailscale_host(hostname):
+    if not hostname:
+        return False
+    low = hostname.lower()
+    if low == 'localhost':
+        return True
+    try:
+        ip = ipaddress.ip_address(low)
+    except ValueError:
+        return False
+    return ip in LOOPBACK_V4 or ip in LOOPBACK_V6 or ip in TAILSCALE_CGNAT
+
+
+def validate_ntfy_server_url(raw_url):
+    if not raw_url:
+        return DEFAULT_NTFY_SERVER
+    if not isinstance(raw_url, str):
+        raise ValueError('Server URL must be a string.')
+    cleaned = raw_url.strip().rstrip('/')
+    if not cleaned:
+        return DEFAULT_NTFY_SERVER
+    if any(ch.isspace() or ch in '<>"\'\x00' for ch in cleaned):
+        raise ValueError('Invalid ntfy server URL.')
+    parsed = urllib.parse.urlsplit(cleaned)
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or not parsed.hostname
+    ):
+        raise ValueError('Invalid ntfy server URL.')
+    if parsed.scheme == 'https':
+        return cleaned
+    if parsed.scheme == 'http' and _is_local_or_tailscale_host(parsed.hostname):
+        return cleaned
+    raise ValueError('ntfy server URL must use https:// (or local/Tailscale http://).')
+
+
+def validate_ntfy_topic(raw_topic, required=False):
+    if raw_topic is None:
+        raw_topic = ''
+    if not isinstance(raw_topic, str):
+        raise ValueError('Topic must be a string.')
+    cleaned = raw_topic.strip()
+    if not cleaned:
+        if required:
+            raise ValueError('Enter an ntfy.sh topic name before enabling notifications.')
+        return ''
+    if not NTFY_TOPIC_RE.fullmatch(cleaned):
+        raise ValueError('Topic may contain only letters, numbers, hyphens, underscores, and dots (1-128 chars).')
+    return cleaned
+
+
+def _validate_optional_dashboard_url(raw_url):
+    if not raw_url:
+        return ''
+    if not isinstance(raw_url, str):
+        raise ValueError('Dashboard URL must be a string.')
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return ''
+    url = _safe_http_url(cleaned)
+    if not url:
+        raise ValueError('Dashboard URL must start with http:// or https://.')
+    return url
+
+
+def load_ntfy_config(root, include_secret=False):
+    default_cfg = {
+        'enabled': False,
+        'server_url': DEFAULT_NTFY_SERVER,
+        'topic': '',
+        'has_token': False,
+        'dashboard_url': '',
+        'notify_replies': True,
+        'notify_meetings': True,
+        'roles': ['chief'],
+    }
+    if include_secret:
+        default_cfg['token'] = ''
+    staff_dir = check_staff_dir(root)
+    if staff_dir is None:
+        return default_cfg
+    path = staff_dir / 'ntfy.json'
+    if path.is_symlink():
+        raise UnsafePathError('Refusing symlinked ntfy.json.')
+    if not path.exists():
+        return default_cfg
+    if not path.is_file():
+        raise UnsafePathError('Expected ntfy.json to be a regular file.')
+    if path.resolve(strict=True).parent != staff_dir.resolve(strict=True):
+        raise UnsafePathError('Refusing ntfy.json outside .staff directory.')
+    try:
+        raw_text, _ = read_text_nofollow(path)
+        parsed = json.loads(raw_text)
+    except (OSError, ValueError):
+        return default_cfg
+    if not isinstance(parsed, dict):
+        return default_cfg
+
+    token = str(parsed.get('token') or '').strip()
+    roles_raw = parsed.get('roles')
+    if isinstance(roles_raw, list):
+        roles = [str(r).strip() for r in roles_raw if isinstance(r, str) and NTFY_ROLE_RE.fullmatch(r.strip())]
+    else:
+        roles = ['chief']
+    if not roles:
+        roles = ['chief']
+
+    try:
+        server_url = validate_ntfy_server_url(parsed.get('server_url') or DEFAULT_NTFY_SERVER)
+    except ValueError:
+        server_url = DEFAULT_NTFY_SERVER
+    try:
+        topic = validate_ntfy_topic(parsed.get('topic') or '', required=False)
+    except ValueError:
+        topic = ''
+    try:
+        dashboard_url = _validate_optional_dashboard_url(parsed.get('dashboard_url') or '')
+    except ValueError:
+        dashboard_url = ''
+
+    cfg = {
+        'enabled': bool(parsed.get('enabled', False)) and bool(topic),
+        'server_url': server_url,
+        'topic': topic,
+        'has_token': bool(token),
+        'dashboard_url': dashboard_url,
+        'notify_replies': bool(parsed.get('notify_replies', True)),
+        'notify_meetings': bool(parsed.get('notify_meetings', True)),
+        'roles': roles,
+    }
+    if include_secret:
+        cfg['token'] = token
+    return cfg
+
+
+def save_ntfy_config(root, payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected JSON object.')
+    existing = load_ntfy_config(root, include_secret=True)
+    enabled = bool(payload.get('enabled', existing['enabled']))
+    server_url = validate_ntfy_server_url(
+        payload.get('server_url') if 'server_url' in payload else existing['server_url']
+    )
+    topic = validate_ntfy_topic(
+        payload.get('topic') if 'topic' in payload else existing['topic'],
+        required=enabled,
+    )
+    dashboard_url = _validate_optional_dashboard_url(
+        payload.get('dashboard_url') if 'dashboard_url' in payload else existing['dashboard_url']
+    )
+    notify_replies = bool(
+        payload.get('notify_replies') if 'notify_replies' in payload else existing['notify_replies']
+    )
+    notify_meetings = bool(
+        payload.get('notify_meetings') if 'notify_meetings' in payload else existing['notify_meetings']
+    )
+
+    if payload.get('clear_token'):
+        token = ''
+    elif 'token' in payload and isinstance(payload.get('token'), str) and payload['token'].strip():
+        raw_tok = payload['token'].strip()
+        if any(ch in raw_tok for ch in ('\r', '\n', '\x00')):
+            raise ValueError('Invalid token.')
+        token = raw_tok
+    else:
+        token = existing.get('token', '')
+
+    roles_raw = payload.get('roles') if 'roles' in payload else existing['roles']
+    if isinstance(roles_raw, str):
+        roles_raw = [x.strip() for x in roles_raw.split(',') if x.strip()]
+    if isinstance(roles_raw, list):
+        roles = [str(r).strip() for r in roles_raw if isinstance(r, str) and NTFY_ROLE_RE.fullmatch(r.strip())]
+    else:
+        roles = ['chief']
+    if not roles:
+        roles = ['chief']
+
+    stored = {
+        'enabled': enabled,
+        'server_url': server_url,
+        'topic': topic,
+        'token': token,
+        'dashboard_url': dashboard_url,
+        'notify_replies': notify_replies,
+        'notify_meetings': notify_meetings,
+        'roles': roles,
+    }
+    staff_dir = ensure_staff_dir(root)
+    atomic_write_text(
+        staff_dir,
+        'ntfy.json',
+        json.dumps(stored, ensure_ascii=False, indent=2) + '\n',
+        must_exist=False,
+    )
+    public = load_ntfy_config(root, include_secret=False)
+    public['ok'] = True
+    return public
+
+
+def _plain_preview_text(markdown_text, max_len=240):
+    if not markdown_text:
+        return ''
+    text = re.sub(r'\[([^\]]+)\]\([^)\n]+\)', r'\1', markdown_text)
+    text = re.sub(r'[*_`#>]+', '', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    if len(text) > max_len:
+        return text[:max_len - 1].rstrip() + '...'
+    return text
+
+
+def default_ntfy_sender(server_url, topic, title, message, priority=3, tags=None, click=None, actions=None, token=''):
+    """Publish a JSON push notification to an ntfy.sh server using stdlib urllib."""
+    payload = {
+        'topic': topic,
+        'title': _clean_single_line(title, 120) or 'Staff dashboard',
+        'message': str(message or '').strip()[:1000] or 'Update from Staff dashboard.',
+        'priority': max(1, min(5, int(priority))),
+    }
+    if tags:
+        payload['tags'] = [str(t).strip() for t in tags if str(t).strip()][:6]
+    safe_click = _safe_http_url(click or '')
+    if safe_click:
+        payload['click'] = safe_click
+    if actions:
+        clean_actions = []
+        for act in actions[:3]:
+            if not isinstance(act, dict):
+                continue
+            url = _safe_http_url(act.get('url') or '')
+            label = _clean_single_line(act.get('label') or '', 40)
+            if url and label:
+                clean_actions.append({'action': 'view', 'label': label, 'url': url})
+        if clean_actions:
+            payload['actions'] = clean_actions
+
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'User-Agent': 'staff-dashboard/1.0',
+    }
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    req = urllib.request.Request(server_url, data=body, headers=headers, method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read(1024)
+            return {'ok': True, 'status': getattr(resp, 'status', 200)}
+    except urllib.error.HTTPError as exc:
+        raise NtfyError(f'ntfy server returned HTTP {exc.code}.')
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise NtfyError(f'Could not reach ntfy server: {exc}')
+
+
+def send_ntfy_test(root, payload, sender, default_dashboard_url=''):
+    cfg = load_ntfy_config(root, include_secret=True)
+    server_url = validate_ntfy_server_url(
+        payload.get('server_url') if isinstance(payload, dict) and 'server_url' in payload else cfg['server_url']
+    )
+    topic = validate_ntfy_topic(
+        payload.get('topic') if isinstance(payload, dict) and 'topic' in payload else cfg['topic'],
+        required=True,
+    )
+    token = cfg.get('token', '')
+    if isinstance(payload, dict):
+        if payload.get('clear_token'):
+            token = ''
+        elif isinstance(payload.get('token'), str) and payload['token'].strip():
+            raw_tok = payload['token'].strip()
+            if any(ch in raw_tok for ch in ('\r', '\n', '\x00')):
+                raise ValueError('Invalid token.')
+            token = raw_tok
+    dash_url = _validate_optional_dashboard_url(
+        payload.get('dashboard_url') if isinstance(payload, dict) and 'dashboard_url' in payload else cfg['dashboard_url']
+    ) or default_dashboard_url
+    sender(
+        server_url=server_url,
+        topic=topic,
+        title='Staff dashboard test',
+        message='ntfy.sh push notifications are connected.',
+        priority=3,
+        tags=['white_check_mark'],
+        click=dash_url or None,
+        actions=None,
+        token=token,
+    )
+    return {'ok': True, 'message': f'Test notification sent to {topic}.'}
+
+
+def _assistant_turn_key_py(messages):
+    asst_count = 0
+    last_asst = None
+    for m in messages or ():
+        if m.get('role') == 'assistant':
+            asst_count += 1
+            last_asst = m
+    if last_asst is None:
+        return '', ''
+    text = str(last_asst.get('text') or '')
+    run_id = last_asst.get('runId')
+    if run_id is not None and str(run_id) != '':
+        return f'run:{run_id}', text
+    ts = last_asst.get('timestamp')
+    if ts:
+        return f'ts:{ts}:{text[:64]}', text
+    return f'idx:{asst_count}:{text[:80]}', text
+
+
+class NtfyMonitor:
+    """Background watcher that dispatches ntfy.sh alerts for replies and 1-min meeting starts."""
+
+    def __init__(self, root, t3_runner, ntfy_sender, default_dashboard_url=''):
+        self.root = Path(root)
+        self.t3_runner = t3_runner
+        self.ntfy_sender = ntfy_sender
+        self.default_dashboard_url = default_dashboard_url
+        self._sent_meetings = set()
+        self._last_asst = {}
+        self._last_waiting = {}
+        self._stop_event = threading.Event()
+        self._thread = None
+
+    def poll_once(self, now=None):
+        sent = []
+        try:
+            cfg = load_ntfy_config(self.root, include_secret=True)
+        except UnsafePathError:
+            return sent
+        if not cfg.get('enabled') or not cfg.get('topic'):
+            return sent
+
+        now_dt = (now or datetime.now(TZ)).astimezone(TZ)
+        dash_url = cfg.get('dashboard_url') or self.default_dashboard_url
+        server_url = cfg['server_url']
+        topic = cfg['topic']
+        token = cfg.get('token', '')
+
+        if cfg.get('notify_meetings'):
+            try:
+                cal = load_calendar(self.root)
+            except UnsafePathError:
+                cal = {'events': []}
+            for ev in cal.get('events') or ():
+                if ev.get('all_day') or not ev.get('start'):
+                    continue
+                start_raw = ev['start']
+                iso_s = start_raw[:-1] + '+00:00' if start_raw.endswith('Z') else start_raw
+                try:
+                    dt_s = datetime.fromisoformat(iso_s)
+                    if dt_s.tzinfo is None:
+                        dt_s = dt_s.replace(tzinfo=TZ)
+                    dt_s = dt_s.astimezone(TZ)
+                except ValueError:
+                    continue
+                secs_until = (dt_s - now_dt).total_seconds()
+                if -15 <= secs_until <= 75:
+                    mkey = f'{ev.get("event_id") or ev.get("title")}@{start_raw}'
+                    if mkey in self._sent_meetings:
+                        continue
+                    bits = []
+                    if ev.get('time_label'):
+                        bits.append(ev['time_label'])
+                    if ev.get('meeting_code'):
+                        bits.append(f'ID {ev["meeting_code"]}')
+                    if ev.get('passcode'):
+                        bits.append(f'Passcode {ev["passcode"]}')
+                    if ev.get('dial_in'):
+                        bits.append(f'Dial-in {ev["dial_in"]}')
+                    body = ' · '.join(bits) if bits else 'Starting in 1 minute.'
+                    vurl = ev.get('video_url') or ''
+                    vlabel = ev.get('video_label') or 'Join call'
+                    actions = [{'label': vlabel, 'url': vurl}] if vurl else None
+                    try:
+                        self.ntfy_sender(
+                            server_url=server_url,
+                            topic=topic,
+                            title=f'Meeting in 1 min: {ev.get("title") or "Meeting"}',
+                            message=body,
+                            priority=4,
+                            tags=['calendar', 'bell'],
+                            click=vurl or dash_url or None,
+                            actions=actions,
+                            token=token,
+                        )
+                        self._sent_meetings.add(mkey)
+                        sent.append(('meeting', mkey))
+                    except NtfyError:
+                        pass
+
+        if cfg.get('notify_replies'):
+            for role in cfg.get('roles') or ('chief',):
+                try:
+                    data = fetch_chat_thread(self.root, role, 10, self.t3_runner, allow_dirs=None)
+                except (NotFoundError, T3UnavailableError, UnsafePathError, ValueError):
+                    continue
+                status_low = str(data.get('status') or '').lower()
+                running = bool(
+                    data.get('activeRunId')
+                    or status_low in ('running', 'queued', 'in_progress', 'streaming')
+                )
+                waiting = bool(data.get('waitingForInput', False))
+                cur_key, cur_text = _assistant_turn_key_py(data.get('messages') or ())
+                title = data.get('title') or role
+
+                if role not in self._last_asst:
+                    self._last_asst[role] = cur_key
+                    self._last_waiting[role] = waiting
+                    continue
+
+                prev_key = self._last_asst[role]
+                prev_waiting = self._last_waiting.get(role, False)
+
+                if waiting and not prev_waiting:
+                    try:
+                        self.ntfy_sender(
+                            server_url=server_url,
+                            topic=topic,
+                            title=f'{title} needs your input',
+                            message=_plain_preview_text(cur_text) or 'A staff thread is waiting for your input.',
+                            priority=4,
+                            tags=['warning'],
+                            click=dash_url or None,
+                            actions=None,
+                            token=token,
+                        )
+                        sent.append(('waiting', role))
+                    except NtfyError:
+                        pass
+                elif (not running) and cur_key and cur_key != prev_key:
+                    try:
+                        self.ntfy_sender(
+                            server_url=server_url,
+                            topic=topic,
+                            title=title,
+                            message=_plain_preview_text(cur_text) or 'New reply waiting in Staff dashboard.',
+                            priority=3,
+                            tags=['speech_balloon'],
+                            click=dash_url or None,
+                            actions=None,
+                            token=token,
+                        )
+                        sent.append(('reply', role))
+                    except NtfyError:
+                        pass
+
+                if not running or waiting:
+                    self._last_asst[role] = cur_key
+                self._last_waiting[role] = waiting
+
+        return sent
+
+    def start(self, interval_seconds=15):
+        if self._thread is not None:
+            return
+        self._stop_event.clear()
+
+        def _loop():
+            while not self._stop_event.is_set():
+                try:
+                    self.poll_once()
+                except Exception:
+                    pass
+                self._stop_event.wait(interval_seconds)
+
+        self._thread = threading.Thread(target=_loop, name='staff-ntfy-monitor', daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
 
 
 def default_allow_dirs(workspace_root):
@@ -3065,7 +3553,7 @@ def render_chat_pane(directory_rows, read_only=False):
             '<div id="chat-attachments" class="chat-attachments hidden"></div>'
             '<form id="chat-form" class="chat-composer">'
             '<input type="file" id="chat-file-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden">'
-            '<textarea id="chat-input" name="message" placeholder="Message selected staff thread (drop or paste screenshots)..."></textarea>'
+            '<textarea id="chat-input" name="message" aria-label="Message selected staff thread"></textarea>'
             '<div class="chat-composer-bar">'
             '<div class="chat-composer-tools">'
             f'<button type="button" id="chat-attach-btn" class="btn btn-icon" title="Attach screenshot" aria-label="Attach screenshot">{icon_svg("image", 15)}</button>'
@@ -3122,6 +3610,8 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
 
     # Left Rail
     mode_badge_html = '<div><span class="badge badge-ro">Read-only</span></div>' if read_only else ''
+    ntfy_cfg = load_ntfy_config(root, include_secret=False)
+    ntfy_cls = 'btn btn-icon rail-icon-btn btn-accent-tint' if ntfy_cfg.get('enabled') else 'btn btn-icon rail-icon-btn'
     rail_actions = ''
     if not read_only:
         rail_actions = (
@@ -3129,6 +3619,7 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             f'<button type="button" id="rail-add-commitment" class="btn btn-primary btn-icon rail-icon-btn" title="Add commitment" aria-label="Add commitment">{icon_svg("plus-task", 16)}</button>'
             f'<button type="button" id="rail-new-meeting" class="btn btn-icon rail-icon-btn" title="New meeting note" aria-label="New meeting note">{icon_svg("file-plus", 16)}</button>'
             f'<button type="button" class="btn btn-icon rail-icon-btn js-sync-calendar" title="Sync calendar" aria-label="Sync calendar">{icon_svg("refresh", 16)}</button>'
+            f'<button type="button" id="rail-ntfy-btn" class="{ntfy_cls}" title="Push notifications (ntfy.sh)" aria-label="Push notifications">{icon_svg("bell", 16)}</button>'
             '</div>'
         )
     left_rail = (
@@ -4001,6 +4492,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, {'status': 'ok', 'read_only': read_only}, head_only=head_only)
             return
 
+        if path == '/api/ntfy':
+            try:
+                self._send_json(200, load_ntfy_config(root, include_secret=False), head_only=head_only)
+            except UnsafePathError as exc:
+                self._send_json(403, {'error': str(exc)}, head_only=head_only)
+            return
+
         if path == '/style.css':
             self._send_bytes(
                 200, 'text/css; charset=utf-8', STYLESHEET.encode('utf-8'), head_only=head_only
@@ -4356,6 +4854,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 '/api/note/delete',
                 '/api/markdown/preview',
                 '/api/upload',
+                '/api/ntfy',
+                '/api/ntfy/test',
             )
             or path.startswith('/api/note/')
             or path.startswith('/api/chat/')
@@ -4443,6 +4943,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
                 return
 
+            if path == '/api/ntfy':
+                result = save_ntfy_config(root, payload)
+                self._send_json(200, result)
+                return
+
+            if path == '/api/ntfy/test':
+                result = send_ntfy_test(
+                    root,
+                    payload,
+                    self.server.ntfy_sender,
+                    default_dashboard_url=self.server.default_dashboard_url,
+                )
+                self._send_json(200, result)
+                return
+
             if path == '/api/upload':
                 result = save_chat_upload(root, payload)
                 self._send_json(200, result)
@@ -4464,7 +4979,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(404, {'error': str(exc)})
         except ConflictError as exc:
             self._send_json(409, {'error': str(exc)})
-        except (T3UnavailableError, CalendarSyncError) as exc:
+        except (T3UnavailableError, CalendarSyncError, NtfyError) as exc:
             self._send_json(503, {'error': str(exc)})
         except (sqlite3.Error, OSError) as exc:
             self._send_json(500, {'error': f'Storage write failed: {exc}'})
@@ -4484,6 +4999,7 @@ def create_server(
     t3_runner=None,
     allow_dirs=None,
     calendar_sync_runner=None,
+    ntfy_sender=None,
 ):
     bind_host = validate_host(host)
     if not isinstance(port, int) or port < 0 or port > 65535:
@@ -4502,6 +5018,15 @@ def create_server(
     server.t3_runner = t3_runner if t3_runner is not None else default_t3_runner
     server.calendar_sync_runner = (
         calendar_sync_runner if calendar_sync_runner is not None else default_calendar_sync_runner
+    )
+    server.ntfy_sender = ntfy_sender if ntfy_sender is not None else default_ntfy_sender
+    host_disp = f'[{server.server_address[0]}]' if ':' in server.server_address[0] else server.server_address[0]
+    server.default_dashboard_url = f'http://{host_disp}:{server.server_address[1]}'
+    server.ntfy_monitor = NtfyMonitor(
+        workspace_root,
+        server.t3_runner,
+        server.ntfy_sender,
+        default_dashboard_url=server.default_dashboard_url,
     )
     if allow_dirs is None:
         server.allow_dirs = default_allow_dirs(workspace_root)
@@ -4559,11 +5084,14 @@ def main(argv=None):
     actual_port = server.server_address[1]
     mode = 'read-only' if server.read_only else 'interactive'
     print(f'Staff dashboard ({mode}) listening on http://{host_display}:{actual_port}', flush=True)
+    if not server.read_only:
+        server.ntfy_monitor.start(interval_seconds=15)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        server.ntfy_monitor.stop()
         server.server_close()
 
 

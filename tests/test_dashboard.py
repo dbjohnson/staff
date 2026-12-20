@@ -63,6 +63,8 @@ class DashboardTestCase(unittest.TestCase):
         self.t3_handler = self._default_fake_t3
         self.calendar_calls = []
         self.calendar_handler = self._default_fake_calendar
+        self.ntfy_calls = []
+        self.ntfy_handler = self._default_fake_ntfy
         self.server = self._start_server(read_only=False)
         self.port = self.server.server_address[1]
 
@@ -80,6 +82,13 @@ class DashboardTestCase(unittest.TestCase):
         self.calendar_calls.append({'root': str(root), 'window_days': window_days})
         return self.calendar_handler(root, window_days=window_days)
 
+    def _default_fake_ntfy(self, **kwargs):
+        return {'ok': True, 'status': 200}
+
+    def _dispatch_fake_ntfy(self, **kwargs):
+        self.ntfy_calls.append(dict(kwargs))
+        return self.ntfy_handler(**kwargs)
+
     def _start_server(self, read_only=False, allow_dirs=None):
         server = dashboard.create_server(
             '127.0.0.1', 0, root=self.root, quiet=True,
@@ -87,6 +96,7 @@ class DashboardTestCase(unittest.TestCase):
             t3_runner=self._dispatch_fake_t3,
             allow_dirs=[self.root] if allow_dirs is None else allow_dirs,
             calendar_sync_runner=self._dispatch_fake_calendar,
+            ntfy_sender=self._dispatch_fake_ntfy,
         )
         thread = threading.Thread(
             target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True
@@ -1866,6 +1876,145 @@ class DashboardTestCase(unittest.TestCase):
         self.assertFalse(priv_note.exists())
         status, _, _ = self.post_json('/api/note/delete', {'name': 'scratch.md'})
         self.assertEqual(status, 404)
+
+    def test_ntfy_config_test_monitor_and_security(self):
+        # Chat input has no placeholder text and rail renders ntfy bell button
+        dir_path = self.root / '.staff/directory.sqlite3'
+        create_directory_db(dir_path)
+        with closing(sqlite3.connect(dir_path)) as db:
+            db.execute(
+                'INSERT INTO directory VALUES (?,?,?,?)',
+                ('chief', 'thr_ntfy', 'Chief of Staff', '2026-12-19T18:00:00+00:00'),
+            )
+            db.commit()
+        _, _, home_html = self.request('GET', '/')
+        self.assertIn('id="chat-input"', home_html)
+        self.assertNotIn('id="chat-input" name="message" placeholder=', home_html)
+        self.assertIn('id="rail-ntfy-btn"', home_html)
+
+        # GET /api/ntfy on fresh state returns disabled defaults
+        status, headers, body = self.request('GET', '/api/ntfy')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        cfg = json.loads(body)
+        self.assertFalse(cfg['enabled'])
+        self.assertEqual(cfg['server_url'], 'https://ntfy.sh')
+        self.assertNotIn('token', cfg)
+
+        # Validation rejects bad topic, non-https external server, and enabled without topic
+        for bad_payload in (
+            {'enabled': True, 'topic': ''},
+            {'enabled': True, 'topic': '../bad'},
+            {'enabled': True, 'topic': 'good-topic', 'server_url': 'http://evil.example.com'},
+        ):
+            status, _, _ = self.post_json('/api/ntfy', bad_payload)
+            self.assertEqual(status, 400, bad_payload)
+
+        # Save valid config with secret token; GET never returns raw token
+        status, _, body = self.post_json(
+            '/api/ntfy',
+            {
+                'enabled': True,
+                'topic': 'staff-test-topic',
+                'server_url': 'https://ntfy.sh',
+                'token': 'tk_secret_value',
+                'dashboard_url': 'http://100.107.36.3:8765',
+                'notify_replies': True,
+                'notify_meetings': True,
+            },
+        )
+        self.assertEqual(status, 200)
+        saved = json.loads(body)
+        self.assertTrue(saved['enabled'])
+        self.assertTrue(saved['has_token'])
+        self.assertNotIn('token', saved)
+        self.assertNotIn('tk_secret_value', body)
+        cfg_file = self.root / '.staff/ntfy.json'
+        self.assertEqual(cfg_file.stat().st_mode & 0o077, 0)
+
+        # POST /api/ntfy/test sends using stored secret token
+        status, _, body = self.post_json('/api/ntfy/test', {})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.ntfy_calls), 1)
+        self.assertEqual(self.ntfy_calls[0]['topic'], 'staff-test-topic')
+        self.assertEqual(self.ntfy_calls[0]['token'], 'tk_secret_value')
+
+        # NtfyError returns 503; CSRF and read-only return 403 and 405
+        self.ntfy_handler = lambda **kw: (_ for _ in ()).throw(dashboard.NtfyError('upstream down'))
+        status, _, _ = self.post_json('/api/ntfy/test', {})
+        self.assertEqual(status, 503)
+        self.ntfy_handler = self._default_fake_ntfy
+
+        status, _, _ = self.post_json('/api/ntfy', {'enabled': False}, csrf=False)
+        self.assertEqual(status, 403)
+        ro_server = self._start_server(read_only=True)
+        status, headers, _ = self.post_json('/api/ntfy', {'enabled': False}, server=ro_server)
+        self.assertEqual(status, 405)
+        self.assertEqual(headers.get('allow'), 'GET, HEAD')
+
+        # NtfyMonitor dispatches 1-min meeting alert (once) and new chat reply / waiting alerts
+        (self.root / '.staff/calendar_cache.json').write_text(
+            json.dumps({
+                'synced_at': '2026-12-22T11:00:00-05:00',
+                'events': [{
+                    'event_id': 'evt-1',
+                    'title': 'Weekly Sync',
+                    'start': '2026-12-22T12:00:00-05:00',
+                    'end': '2026-12-22T12:30:00-05:00',
+                    'video_url': 'https://teams.microsoft.com/meet/123',
+                    'video_label': 'Join Teams',
+                }],
+            }),
+            encoding='utf-8',
+        )
+        t3_state = {
+            'status': 'idle',
+            'waiting': False,
+            'msgs': [{'role': 'assistant', 'runId': 'r1', 'text': 'Initial message'}],
+        }
+        self.t3_handler = lambda argv, cwd, prompt=None, timeout=20: {
+            'thread': {'threadId': 'thr_ntfy', 'title': 'Chief of Staff', 'status': t3_state['status'], 'waitingForInput': t3_state['waiting']},
+            'messages': list(t3_state['msgs']),
+        }
+
+        self.ntfy_calls.clear()
+        t_minus_1m = datetime(2026, 12, 22, 11, 59, 5, tzinfo=TZ)
+        # First poll: fires 1-min meeting push, initializes chat baseline (no chat spam)
+        sent1 = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        self.assertEqual(len(sent1), 1)
+        self.assertEqual(sent1[0][0], 'meeting')
+        self.assertEqual(self.ntfy_calls[-1]['click'], 'https://teams.microsoft.com/meet/123')
+        self.assertEqual(self.ntfy_calls[-1]['actions'][0]['label'], 'Join Teams')
+
+        # Second poll at same time: no duplicate meeting alert
+        sent2 = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        self.assertEqual(sent2, [])
+
+        # New assistant reply triggers reply push
+        t3_state['msgs'].append({'role': 'assistant', 'runId': 'r2', 'text': '**Done.** Check [rtm.md](/tmp/rtm.md).'})
+        sent3 = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        self.assertEqual(sent3, [('reply', 'chief')])
+        self.assertEqual(self.ntfy_calls[-1]['message'], 'Done. Check rtm.md.')
+
+        # Waiting-for-input triggers priority 4 warning
+        t3_state['waiting'] = True
+        sent4 = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        self.assertEqual(sent4, [('waiting', 'chief')])
+        self.assertEqual(self.ntfy_calls[-1]['priority'], 4)
+
+        # Clear token works and symlinked ntfy.json is refused with 403
+        status, _, body = self.post_json('/api/ntfy', {'clear_token': True})
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)['has_token'])
+
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        ext = Path(outside.name) / 'ntfy.json'
+        ext.write_text('{}', encoding='utf-8')
+        cfg_file.unlink()
+        cfg_file.symlink_to(ext)
+        status, _, _ = self.request('GET', '/api/ntfy')
+        self.assertEqual(status, 403)
 
 
 if __name__ == '__main__':

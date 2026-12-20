@@ -1191,7 +1191,7 @@ details.closed-box summary {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
-input[type="text"], input[type="search"], input[type="date"], select, textarea {
+input[type="text"], input[type="password"], input[type="search"], input[type="date"], select, textarea {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -1200,6 +1200,20 @@ input[type="text"], input[type="search"], input[type="date"], select, textarea {
   padding: 0.42rem 0.58rem;
   font: inherit;
   font-size: 0.86rem;
+}
+.check-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  font-size: 0.86rem;
+  color: var(--text);
+}
+.check-row input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  flex-shrink: 0;
 }
 input:focus, select:focus, textarea:focus {
   outline: 2px solid var(--accent-link);

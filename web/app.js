@@ -1204,6 +1204,176 @@
     }
   });
 
+  // 6. Push notifications (ntfy.sh) settings drawer
+  async function openNtfySettingsDrawer() {
+    if (isReadOnly()) return;
+    openDrawer('Push notifications', 'ntfy.sh');
+    var loading = document.createElement('div');
+    loading.className = 'empty-state';
+    loading.textContent = 'Loading notification settings...';
+    drawerBody.appendChild(loading);
+    try {
+      var cfg = await getJson('/api/ntfy');
+      clearChildren(drawerBody);
+
+      var fb = document.createElement('div');
+      fb.className = 'feedback hidden';
+      drawerBody.appendChild(fb);
+
+      var intro = document.createElement('p');
+      intro.className = 'panel-sub';
+      intro.textContent = 'Subscribe to your private topic in the ntfy app on iOS, macOS, or web to receive push alerts for new staff replies, waiting threads, and 1-minute meeting reminders.';
+      drawerBody.appendChild(intro);
+
+      var form = document.createElement('form');
+      form.className = 'form-grid';
+
+      function makeCheckRow(name, labelText, checked) {
+        var wrap = document.createElement('label');
+        wrap.className = 'form-field full check-row';
+        var inp = document.createElement('input');
+        inp.type = 'checkbox';
+        inp.name = name;
+        inp.checked = Boolean(checked);
+        var span = document.createElement('span');
+        span.textContent = labelText;
+        wrap.appendChild(inp);
+        wrap.appendChild(span);
+        return wrap;
+      }
+
+      function makeInputField(name, labelText, value, placeholder, full, type) {
+        var wrap = document.createElement('div');
+        wrap.className = full ? 'form-field full' : 'form-field';
+        var lbl = document.createElement('label');
+        lbl.textContent = labelText;
+        var inp = document.createElement('input');
+        inp.type = type || 'text';
+        inp.name = name;
+        inp.value = value || '';
+        if (placeholder) inp.placeholder = placeholder;
+        wrap.appendChild(lbl);
+        wrap.appendChild(inp);
+        return wrap;
+      }
+
+      form.appendChild(makeCheckRow('enabled', 'Enable ntfy.sh push notifications', cfg.enabled));
+      form.appendChild(makeInputField('topic', 'Topic name', cfg.topic || '', 'e.g. bryan-staff-9f3a2c', true));
+      form.appendChild(makeInputField('server_url', 'Server URL', cfg.server_url || 'https://ntfy.sh', 'https://ntfy.sh', true));
+      form.appendChild(makeInputField(
+        'token',
+        cfg.has_token ? 'Access token (saved; enter to replace)' : 'Access token (optional)',
+        '',
+        cfg.has_token ? '•••••••• (unchanged if blank)' : 'tk_... (leave blank if public topic)',
+        true,
+        'password'
+      ));
+      form.appendChild(makeInputField(
+        'dashboard_url',
+        'Dashboard click URL (optional)',
+        cfg.dashboard_url || '',
+        window.location.origin,
+        true
+      ));
+      form.appendChild(makeInputField(
+        'roles',
+        'Watched chat roles (comma-separated)',
+        Array.isArray(cfg.roles) ? cfg.roles.join(', ') : 'chief',
+        'chief',
+        true
+      ));
+      form.appendChild(makeCheckRow('notify_replies', 'Push on new staff replies and waiting-for-input alerts', cfg.notify_replies !== false));
+      form.appendChild(makeCheckRow('notify_meetings', 'Push 1 minute before scheduled meetings (with Join button)', cfg.notify_meetings !== false));
+
+      var actions = document.createElement('div');
+      actions.className = 'form-actions full';
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn btn-primary';
+      saveBtn.textContent = 'Save settings';
+      var testBtn = document.createElement('button');
+      testBtn.type = 'button';
+      testBtn.className = 'btn';
+      testBtn.textContent = 'Send test';
+      actions.appendChild(saveBtn);
+      actions.appendChild(testBtn);
+      if (cfg.has_token) {
+        var clearTokBtn = document.createElement('button');
+        clearTokBtn.type = 'button';
+        clearTokBtn.className = 'btn btn-danger';
+        clearTokBtn.textContent = 'Clear token';
+        clearTokBtn.addEventListener('click', async function () {
+          clearFeedback(fb);
+          clearTokBtn.disabled = true;
+          try {
+            await postJson('/api/ntfy', { clear_token: true });
+            showFeedback(fb, 'Stored access token cleared.', false);
+            clearTokBtn.remove();
+          } catch (err) {
+            showFeedback(fb, err.message, true);
+            clearTokBtn.disabled = false;
+          }
+        });
+        actions.appendChild(clearTokBtn);
+      }
+      form.appendChild(actions);
+      drawerBody.appendChild(form);
+
+      function collectPayload() {
+        var p = {
+          enabled: Boolean(form.elements.enabled.checked),
+          topic: (form.elements.topic.value || '').trim(),
+          server_url: (form.elements.server_url.value || '').trim() || 'https://ntfy.sh',
+          dashboard_url: (form.elements.dashboard_url.value || '').trim(),
+          roles: (form.elements.roles.value || 'chief').trim(),
+          notify_replies: Boolean(form.elements.notify_replies.checked),
+          notify_meetings: Boolean(form.elements.notify_meetings.checked)
+        };
+        var tok = (form.elements.token.value || '').trim();
+        if (tok) p.token = tok;
+        return p;
+      }
+
+      form.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        clearFeedback(fb);
+        saveBtn.disabled = true;
+        try {
+          var saved = await postJson('/api/ntfy', collectPayload());
+          form.elements.token.value = '';
+          var bellBtn = document.getElementById('rail-ntfy-btn');
+          if (bellBtn) {
+            bellBtn.classList.toggle('btn-accent-tint', Boolean(saved.enabled));
+          }
+          showFeedback(fb, saved.enabled ? 'ntfy.sh notifications enabled for ' + saved.topic + '.' : 'Settings saved (notifications disabled).', false);
+        } catch (err) {
+          showFeedback(fb, err.message, true);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+
+      testBtn.addEventListener('click', async function () {
+        clearFeedback(fb);
+        testBtn.disabled = true;
+        try {
+          var res = await postJson('/api/ntfy/test', collectPayload());
+          showFeedback(fb, res.message || 'Test notification sent.', false);
+        } catch (err) {
+          showFeedback(fb, err.message, true);
+        } finally {
+          testBtn.disabled = false;
+        }
+      });
+    } catch (err) {
+      clearChildren(drawerBody);
+      var errEl = document.createElement('div');
+      errEl.className = 'feedback feedback-error';
+      errEl.textContent = err.message;
+      drawerBody.appendChild(errEl);
+    }
+  }
+
   // Left-rail action buttons
   var railAddCommitment = document.getElementById('rail-add-commitment');
   if (railAddCommitment) {
@@ -1212,6 +1382,10 @@
   var railNewMeeting = document.getElementById('rail-new-meeting');
   if (railNewMeeting) {
     railNewMeeting.addEventListener('click', openNewMeetingNoteDrawer);
+  }
+  var railNtfyBtn = document.getElementById('rail-ntfy-btn');
+  if (railNtfyBtn) {
+    railNtfyBtn.addEventListener('click', openNtfySettingsDrawer);
   }
 
   // Commitments search + filter pills
