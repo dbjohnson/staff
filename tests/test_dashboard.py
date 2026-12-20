@@ -1493,9 +1493,8 @@ class DashboardTestCase(unittest.TestCase):
         self.assertTrue(created['created'])
         self.assertEqual(created['name'], '2026-12-20-q1-architecture-review.md')
         self.assertIn('event_id: "evt-99"', created['content'])
-        self.assertIn('## Notes', created['content'])
-        self.assertIn('## Decisions', created['content'])
-        self.assertIn('## Commitments', created['content'])
+        self.assertEqual(created['body'], '')
+        self.assertNotIn('## Notes', created['content'])
 
         meetings_dir = self.root / 'memory/private/meetings'
         self.assertEqual(meetings_dir.stat().st_mode & 0o077, 0)
@@ -1526,17 +1525,19 @@ class DashboardTestCase(unittest.TestCase):
         self.assertTrue(collided['created'])
         self.assertEqual(collided['name'], '2026-12-20-q1-architecture-review-1615.md')
 
-        # Direct atomic update by filename + GET /api/meetings/<name>
-        updated_md = created['content'] + '\n- Decided to ship v2.\n'
+        # Free-form body update preserves YAML frontmatter (event_id link stays intact)
         status, _, body = self.post_json(
-            '/api/meetings/save', {'name': created['name'], 'content': updated_md}
+            '/api/meetings/save', {'name': created['name'], 'body': 'Free-form thoughts.\n\n- Decided to ship v2.\n'}
         )
         self.assertEqual(status, 200)
-        self.assertIn('Decided to ship v2.', json.loads(body)['rendered_html'])
+        saved = json.loads(body)
+        self.assertIn('Decided to ship v2.', saved['rendered_html'])
+        self.assertEqual(saved['frontmatter']['event_id'], 'evt-99')
+        self.assertEqual(saved['body'], 'Free-form thoughts.\n\n- Decided to ship v2.\n')
 
         status, _, body = self.request('GET', f'/api/meetings/{created["name"]}')
         self.assertEqual(status, 200)
-        self.assertIn('Decided to ship v2.', json.loads(body)['content'])
+        self.assertIn('Decided to ship v2.', json.loads(body)['body'])
 
         status, _, body = self.request('GET', '/api/meetings')
         self.assertEqual(status, 200)

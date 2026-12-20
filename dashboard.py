@@ -845,14 +845,6 @@ def build_meeting_template(meta):
     lines.append(f'reconciled: {"true" if meta.get("reconciled") else "false"}')
     lines.append('---')
     lines.append('')
-    lines.append(f'# {title}')
-    lines.append('')
-    lines.append('## Notes')
-    lines.append('')
-    lines.append('## Decisions')
-    lines.append('')
-    lines.append('## Commitments')
-    lines.append('')
     return '\n'.join(lines)
 
 
@@ -905,8 +897,8 @@ def load_meeting_note(root, raw_name, allow_dirs=None):
     meta, body = parse_frontmatter(content)
     mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone(TZ)
     rendered = (
-        render_markdown(content, root=root, allow_dirs=allow_dirs)
-        if content.strip()
+        render_markdown(body, root=root, allow_dirs=allow_dirs)
+        if body.strip()
         else '<div class="empty-state">This meeting note is empty.</div>'
     )
     return {
@@ -951,16 +943,35 @@ def save_meeting_note(root, payload, allow_dirs=None, now=None):
         name = str(raw_name).strip()
         if not is_valid_note_basename(name):
             raise ValueError('Meeting note name must be a plain .md filename.')
-        content = payload.get('content')
-        if not isinstance(content, str):
-            raise ValueError('Expected text content for meeting note.')
         meetings_dir = ensure_meetings_dir(root)
+        if 'body' in payload and payload.get('content') is None:
+            new_body = payload.get('body')
+            if not isinstance(new_body, str):
+                raise ValueError('Expected text body for meeting note.')
+            existing_path = meetings_dir / name
+            header_prefix = ''
+            if existing_path.is_symlink():
+                raise UnsafePathError(f'Refusing symlinked meeting note: {name}.')
+            if existing_path.exists() and existing_path.is_file():
+                existing_text, _ = read_text_nofollow(existing_path)
+                norm = existing_text.replace('\r\n', '\n').replace('\r', '\n')
+                if norm.startswith('---\n'):
+                    end_idx = norm.find('\n---\n', 4)
+                    if end_idx != -1:
+                        header_prefix = norm[:end_idx + 5]
+                    elif norm.endswith('\n---'):
+                        header_prefix = norm + '\n'
+            content = header_prefix + new_body
+        else:
+            content = payload.get('content')
+            if not isinstance(content, str):
+                raise ValueError('Expected text content for meeting note.')
         st = atomic_write_text(meetings_dir, name, content, must_exist=False)
         meta, body = parse_frontmatter(content)
         mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone(TZ)
         rendered = (
-            render_markdown(content, root=root, allow_dirs=allow_dirs)
-            if content.strip()
+            render_markdown(body, root=root, allow_dirs=allow_dirs)
+            if body.strip()
             else '<div class="empty-state">This meeting note is empty.</div>'
         )
         return {
@@ -1030,7 +1041,11 @@ def save_meeting_note(root, payload, allow_dirs=None, now=None):
     st = atomic_write_text(meetings_dir, candidate_name, content, must_exist=False)
     meta, body = parse_frontmatter(content)
     mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone(TZ)
-    rendered = render_markdown(content, root=root, allow_dirs=allow_dirs)
+    rendered = (
+        render_markdown(body, root=root, allow_dirs=allow_dirs)
+        if body.strip()
+        else '<div class="empty-state">This meeting note is empty.</div>'
+    )
     return {
         'ok': True,
         'created': True,

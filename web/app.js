@@ -398,7 +398,8 @@
     var writePane = document.createElement('div');
     var ta = document.createElement('textarea');
     ta.className = 'md-editor';
-    ta.value = data.content || '';
+    ta.placeholder = 'Start typing meeting notes...';
+    ta.value = (typeof data.body === 'string') ? data.body : '';
     writePane.appendChild(ta);
 
     var actions = document.createElement('div');
@@ -420,9 +421,9 @@
       try {
         var res = await postJson('/api/meetings/save', {
           name: noteName,
-          content: ta.value
+          body: ta.value
         });
-        ta.value = res.content;
+        ta.value = (typeof res.body === 'string') ? res.body : '';
         previewPane.innerHTML = res.rendered_html || '';
         if (drawerSubtitle) {
           drawerSubtitle.textContent = 'Meeting note · Updated ' + res.modified + ' · ' + res.size + ' bytes';
