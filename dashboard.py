@@ -1099,7 +1099,13 @@ APP_JS = """\
           head.className = 'chat-msg-head';
 
           var who = document.createElement('strong');
-          who.textContent = msg.role || 'unknown';
+          if (msg.role === 'user') {
+            who.textContent = 'Bryan';
+          } else if (msg.role === 'assistant') {
+            who.textContent = roleTitle;
+          } else {
+            who.textContent = msg.role || 'unknown';
+          }
           head.appendChild(who);
 
           if (msg.timestamp) {
@@ -1125,7 +1131,7 @@ APP_JS = """\
         var optHead = document.createElement('div');
         optHead.className = 'chat-msg-head';
         var optWho = document.createElement('strong');
-        optWho.textContent = 'user';
+        optWho.textContent = 'Bryan';
         optHead.appendChild(optWho);
         var optTag = document.createElement('span');
         optTag.className = 'mono';
