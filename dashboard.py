@@ -1243,6 +1243,18 @@ def save_meeting_note(root, payload, allow_dirs=None, now=None):
     }
 
 
+def delete_meeting_note(root, raw_name):
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError('Missing meeting note name.')
+    path = resolve_meeting_path(root, raw_name)
+    if path is None:
+        raise NotFoundError('Meeting note does not exist.')
+    if path.is_symlink():
+        raise UnsafePathError(f'Refusing symlinked meeting note: {path.name}.')
+    path.unlink()
+    return {'ok': True, 'deleted': path.name}
+
+
 VIDEO_URL_RE = re.compile(
     r'https?://(?:[a-z0-9.-]+\.)?(?:teams\.microsoft\.com|teams\.live\.com|meet\.google\.com|'
     r'zoom\.us|webex\.com|whereby\.com|gotomeeting\.com|bluejeans\.com|chime\.aws)[^\s<>"\')]+',
@@ -1853,6 +1865,18 @@ def save_note(root, raw_name, content, allow_dirs=None):
         'size': st.st_size,
         'modified': format_datetime_12h(mtime),
     }
+
+
+def delete_note(root, raw_name):
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError('Missing note name.')
+    path = resolve_note_path(root, raw_name)
+    if path is None:
+        raise NotFoundError('Note does not exist.')
+    if path.is_symlink():
+        raise UnsafePathError(f'Refusing symlinked note: {path.name}.')
+    path.unlink()
+    return {'ok': True, 'deleted': path.name}
 
 
 def load_commitments(root):
@@ -3246,10 +3270,15 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     else:
         m_rows = []
         for m in meetings_data['meetings']:
+            del_btn = (
+                ''
+                if read_only
+                else f'<button type="button" class="btn btn-sm btn-danger js-delete-meeting-note" data-meeting-name="{e(m["name"])}">Delete</button>'
+            )
             m_rows.append(
                 '<li>'
                 f'<button type="button" class="btn btn-ghost btn-sm js-open-meeting-note mono" data-meeting-name="{e(m["name"])}">{e(m["name"])}</button>'
-                f'<span class="muted">{e(m["title"])} · <span class="mono tabular">{e(m["modified"])}</span></span>'
+                f'<div class="note-row-meta"><span class="muted">{e(m["title"])} · <span class="mono tabular">{e(m["modified"])}</span></span>{del_btn}</div>'
                 '</li>'
             )
         meeting_note_parts.append('<ul class="note-list">' + ''.join(m_rows) + '</ul>')
@@ -3269,10 +3298,15 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         note_rows = []
         for note in notes_data['notes']:
             href = f'/note/{url_seg(note["name"])}'
+            del_btn = (
+                ''
+                if read_only
+                else f'<button type="button" class="btn btn-sm btn-danger js-delete-note" data-note-name="{e(note["name"])}">Delete</button>'
+            )
             note_rows.append(
                 '<li>'
                 f'<a class="mono" href="{e(href)}">{e(note["name"])}</a>'
-                f'<span class="muted mono tabular">{e(note["modified"])} · {note["size"]} bytes</span>'
+                f'<div class="note-row-meta"><span class="muted mono tabular">{e(note["modified"])} · {note["size"]} bytes</span>{del_btn}</div>'
                 '</li>'
             )
         notes_parts.append('<ul class="note-list">' + ''.join(note_rows) + '</ul>')
@@ -3540,7 +3574,10 @@ def render_note_page(root, raw_name, now=None, read_only=False, csrf_token='', a
     edit_btn = (
         ''
         if read_only
-        else f'<button type="button" id="note-edit-btn" class="btn btn-sm" data-note-name="{e(note["name"])}">Edit</button>'
+        else (
+            f'<button type="button" id="note-edit-btn" class="btn btn-sm" data-note-name="{e(note["name"])}">Edit</button>'
+            f'<button type="button" id="note-delete-btn" class="btn btn-sm btn-danger" data-note-name="{e(note["name"])}">Delete</button>'
+        )
     )
     editor_html = ''
     if not read_only:
@@ -4158,6 +4195,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 '/api/priorities',
                 '/api/calendar/sync',
                 '/api/meetings/save',
+                '/api/meetings/delete',
+                '/api/note/delete',
                 '/api/markdown/preview',
                 '/api/upload',
             )
@@ -4214,6 +4253,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             if path == '/api/meetings/save':
                 result = save_meeting_note(root, payload, allow_dirs=allow_dirs)
+                self._send_json(200, result)
+                return
+
+            if path == '/api/meetings/delete':
+                result = delete_meeting_note(root, payload.get('name'))
+                self._send_json(200, result)
+                return
+
+            if path == '/api/note/delete':
+                result = delete_note(root, payload.get('name'))
                 self._send_json(200, result)
                 return
 

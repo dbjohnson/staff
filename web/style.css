@@ -973,6 +973,16 @@ section.panel, .card {
   color: var(--text);
   border-color: var(--border);
 }
+.btn-danger {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--danger-fg);
+}
+.btn-danger:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger-fg);
+  color: var(--danger-fg);
+}
 
 /* Tables */
 .table-wrap {
@@ -1262,6 +1272,12 @@ textarea.md-editor {
   border-bottom: 1px solid var(--border);
 }
 .note-list li:last-child { border-bottom: none; }
+.note-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));

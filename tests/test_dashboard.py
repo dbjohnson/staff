@@ -1798,6 +1798,56 @@ class DashboardTestCase(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(secret.read_text(encoding='utf-8'), 'MEETING_SECRET')
 
+        # Deleting symlinked meeting note is refused with 403 and leaves external file intact
+        status, _, _ = self.post_json('/api/meetings/delete', {'name': 'sym.md'})
+        self.assertEqual(status, 403)
+        self.assertTrue(secret.exists())
+        (meetings_dir / 'sym.md').unlink()
+
+        # Deleting meeting note works, updates list, and rejects missing/traversal/CSRF/read-only
+        status, _, home_html = self.request('GET', '/')
+        self.assertIn('js-delete-meeting-note', home_html)
+        status, _, body = self.post_json('/api/meetings/delete', {'name': created['name']})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'ok': True, 'deleted': created['name']})
+        self.assertFalse(note_path.exists())
+        status, _, _ = self.post_json('/api/meetings/delete', {'name': created['name']})
+        self.assertEqual(status, 404)
+        status, _, _ = self.post_json('/api/meetings/delete', {'name': '../evil.md'})
+        self.assertEqual(status, 400)
+        status, _, _ = self.post_json('/api/meetings/delete', {'name': collided['name']}, csrf=False)
+        self.assertEqual(status, 403)
+        status, headers, _ = self.post_json('/api/meetings/delete', {'name': collided['name']}, server=ro_server)
+        self.assertEqual(status, 405)
+        self.assertEqual(headers.get('allow'), 'GET, HEAD')
+
+        # Deleting private note works, renders Delete button on home & /note/, and enforces symlink/CSRF/read-only
+        priv_note = self.root / 'memory/private/scratch.md'
+        priv_note.write_text('# Scratch\n', encoding='utf-8')
+        _, _, home_html = self.request('GET', '/')
+        self.assertIn('js-delete-note', home_html)
+        _, _, note_page = self.request('GET', '/note/scratch.md')
+        self.assertIn('id="note-delete-btn"', note_page)
+        _, _, ro_note_page = self.request('GET', '/note/scratch.md', port=ro_server.server_address[1])
+        self.assertNotIn('id="note-delete-btn"', ro_note_page)
+
+        (self.root / 'memory/private/sym-priv.md').symlink_to(secret)
+        status, _, _ = self.post_json('/api/note/delete', {'name': 'sym-priv.md'})
+        self.assertEqual(status, 403)
+        self.assertTrue(secret.exists())
+        (self.root / 'memory/private/sym-priv.md').unlink()
+
+        status, _, _ = self.post_json('/api/note/delete', {'name': 'scratch.md'}, csrf=False)
+        self.assertEqual(status, 403)
+        status, _, _ = self.post_json('/api/note/delete', {'name': 'scratch.md'}, server=ro_server)
+        self.assertEqual(status, 405)
+        status, _, body = self.post_json('/api/note/delete', {'name': 'scratch.md'})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'ok': True, 'deleted': 'scratch.md'})
+        self.assertFalse(priv_note.exists())
+        status, _, _ = self.post_json('/api/note/delete', {'name': 'scratch.md'})
+        self.assertEqual(status, 404)
+
 
 if __name__ == '__main__':
     unittest.main()

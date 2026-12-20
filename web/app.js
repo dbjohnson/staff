@@ -109,6 +109,11 @@
     currentView = viewName;
     if (viewName !== 'chat') {
       lastWorkspaceView = viewName;
+      try {
+        window.sessionStorage.setItem('staff.activeView', viewName);
+      } catch (_err) {
+        // Ignore storage errors
+      }
     }
     if (cockpitShell) {
       cockpitShell.classList.toggle('chat-active', viewName === 'chat');
@@ -132,6 +137,17 @@
       activateView(tab.dataset.view);
     });
   });
+
+  if (railTabs.length) {
+    try {
+      var savedView = window.sessionStorage.getItem('staff.activeView');
+      if (savedView && railTabs.some(function (t) { return t.dataset.view === savedView; })) {
+        activateView(savedView);
+      }
+    } catch (_err) {
+      // Ignore storage errors
+    }
+  }
 
   if (window.matchMedia) {
     var narrowMq = window.matchMedia('(max-width: 959px)');
@@ -321,6 +337,15 @@
         editBtn.textContent = 'Edit';
         drawerActions.insertBefore(editBtn, drawerActions.firstChild);
 
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-sm btn-danger';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', function () {
+          deleteNoteWithConfirm(noteName, false, { triggerBtn: delBtn, feedbackEl: fb });
+        });
+        drawerActions.appendChild(delBtn);
+
         var editorBox = document.createElement('div');
         editorBox.className = 'hidden';
 
@@ -431,6 +456,15 @@
       drawerBody.appendChild(previewPane);
       return;
     }
+
+    var delMeetingBtn = document.createElement('button');
+    delMeetingBtn.type = 'button';
+    delMeetingBtn.className = 'btn btn-sm btn-danger';
+    delMeetingBtn.textContent = 'Delete';
+    delMeetingBtn.addEventListener('click', function () {
+      deleteNoteWithConfirm(noteName, true, { triggerBtn: delMeetingBtn, feedbackEl: fb });
+    });
+    drawerActions.appendChild(delMeetingBtn);
 
     drawerBody.appendChild(modeTabs);
 
@@ -971,6 +1005,30 @@
     }
   }
 
+  async function deleteNoteWithConfirm(name, isMeeting, opts) {
+    if (isReadOnly() || !name) return;
+    var options = opts || {};
+    var label = isMeeting ? 'meeting note' : 'note';
+    if (!window.confirm('Delete ' + label + ' "' + name + '"? This cannot be undone.')) {
+      return;
+    }
+    var btn = options.triggerBtn || null;
+    if (btn) btn.disabled = true;
+    try {
+      var endpoint = isMeeting ? '/api/meetings/delete' : '/api/note/delete';
+      await postJson(endpoint, { name: name });
+      if (options.redirectHome) {
+        window.location.href = '/';
+      } else {
+        window.location.reload();
+      }
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      var fb = options.feedbackEl || document.getElementById('commitments-feedback');
+      showFeedback(fb, err.message, true);
+    }
+  }
+
   // Global delegated click handlers (file previews, drawer links, commitment actions, meetings)
   document.addEventListener('click', function (ev) {
     if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) {
@@ -1019,6 +1077,20 @@
     if (meetingNoteBtn && slideDrawer) {
       ev.preventDefault();
       openMeetingNoteByName(meetingNoteBtn.dataset.meetingName || '');
+      return;
+    }
+
+    var delNoteBtn = ev.target.closest('.js-delete-note');
+    if (delNoteBtn) {
+      ev.preventDefault();
+      deleteNoteWithConfirm(delNoteBtn.dataset.noteName || '', false, { triggerBtn: delNoteBtn });
+      return;
+    }
+
+    var delMeetingBtn = ev.target.closest('.js-delete-meeting-note');
+    if (delMeetingBtn) {
+      ev.preventDefault();
+      deleteNoteWithConfirm(delMeetingBtn.dataset.meetingName || '', true, { triggerBtn: delMeetingBtn });
       return;
     }
 
@@ -1248,6 +1320,7 @@
 
   // Standalone /note/<name> inline editor
   var noteEditBtn = document.getElementById('note-edit-btn');
+  var noteDeleteBtn = document.getElementById('note-delete-btn');
   var noteView = document.getElementById('note-view');
   var noteEditor = document.getElementById('note-editor');
   var noteTextarea = document.getElementById('note-textarea');
@@ -1256,6 +1329,16 @@
   var noteFeedback = document.getElementById('note-feedback');
   var noteMeta = document.getElementById('note-meta');
   var noteSaved = noteTextarea ? noteTextarea.value : '';
+
+  if (noteDeleteBtn) {
+    noteDeleteBtn.addEventListener('click', function () {
+      deleteNoteWithConfirm(noteDeleteBtn.dataset.noteName || '', false, {
+        triggerBtn: noteDeleteBtn,
+        feedbackEl: noteFeedback,
+        redirectHome: true
+      });
+    });
+  }
 
   if (noteEditBtn && noteView && noteEditor && noteTextarea) {
     var noteName = noteEditBtn.dataset.noteName || '';
