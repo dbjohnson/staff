@@ -86,20 +86,45 @@
     }, 30000);
   }
 
-  // Left-rail view tabs
+  // Left-rail view tabs + narrow/mobile Chat view coordination
+  var cockpitShell = document.querySelector('.cockpit-shell');
   var railTabs = Array.prototype.slice.call(document.querySelectorAll('.rail-tab'));
   var viewPanes = Array.prototype.slice.call(document.querySelectorAll('.view-pane'));
+  var currentView = 'today';
+  var lastWorkspaceView = 'today';
+  var onChatTabActivated = null;
+
+  function isNarrowViewport() {
+    if (window.matchMedia) {
+      return window.matchMedia('(max-width: 959px)').matches;
+    }
+    return window.innerWidth <= 959;
+  }
 
   function activateView(viewName) {
     if (!viewName) return;
+    if (viewName === 'chat' && !isNarrowViewport()) {
+      viewName = lastWorkspaceView || 'today';
+    }
+    currentView = viewName;
+    if (viewName !== 'chat') {
+      lastWorkspaceView = viewName;
+    }
+    if (cockpitShell) {
+      cockpitShell.classList.toggle('chat-active', viewName === 'chat');
+    }
     railTabs.forEach(function (tab) {
       var active = tab.dataset.view === viewName;
       tab.classList.toggle('active', active);
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
     });
-    viewPanes.forEach(function (pane) {
-      pane.classList.toggle('hidden', pane.dataset.view !== viewName);
-    });
+    if (viewName !== 'chat') {
+      viewPanes.forEach(function (pane) {
+        pane.classList.toggle('hidden', pane.dataset.view !== viewName);
+      });
+    } else if (onChatTabActivated) {
+      onChatTabActivated();
+    }
   }
 
   railTabs.forEach(function (tab) {
@@ -107,6 +132,20 @@
       activateView(tab.dataset.view);
     });
   });
+
+  if (window.matchMedia) {
+    var narrowMq = window.matchMedia('(max-width: 959px)');
+    var onMqChange = function (ev) {
+      if (!ev.matches && currentView === 'chat') {
+        activateView(lastWorkspaceView || 'today');
+      }
+    };
+    if (typeof narrowMq.addEventListener === 'function') {
+      narrowMq.addEventListener('change', onMqChange);
+    } else if (typeof narrowMq.addListener === 'function') {
+      narrowMq.addListener(onMqChange);
+    }
+  }
 
   // Slide-over drawer infrastructure
   var drawerBackdrop = document.getElementById('drawer-backdrop');
@@ -1293,6 +1332,22 @@
         pngLink.setAttribute('href', nextPng);
       }
     }
+    var mobileBadge = document.getElementById('mobile-chat-badge');
+    if (mobileBadge) {
+      if (badgeState.unread > 0) {
+        mobileBadge.textContent = String(badgeState.unread);
+        mobileBadge.classList.remove('hidden');
+        mobileBadge.classList.add('has-unread');
+      } else if (badgeState.waiting) {
+        mobileBadge.textContent = '!';
+        mobileBadge.classList.remove('hidden');
+        mobileBadge.classList.add('has-unread');
+      } else {
+        mobileBadge.textContent = '0';
+        mobileBadge.classList.add('hidden');
+        mobileBadge.classList.remove('has-unread');
+      }
+    }
   }
 
   // 1-minute-before-meeting reminder monitor
@@ -2048,7 +2103,7 @@
           var hasPrevKey = Object.prototype.hasOwnProperty.call(lastAssistantKeyByRole, role);
           var prevAsstKey = lastAssistantKeyByRole[role];
           if (hasPrevKey && currentAsstKey && currentAsstKey !== prevAsstKey) {
-            if (document.hidden || !document.hasFocus()) {
+            if (document.hidden || !document.hasFocus() || (isNarrowViewport() && currentView !== 'chat')) {
               badgeState.unread += 1;
             }
           }
@@ -2087,10 +2142,20 @@
       }
     }
 
+    onChatTabActivated = function () {
+      clearUnreadBadge();
+      if (chatMessages) {
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+      }
+    };
+
     focusChatRoleImpl = function (role, prefillText) {
       var targetTab = tabButtons.find(function (b) { return b.dataset.role === role; });
       if (!targetTab) {
         return;
+      }
+      if (isNarrowViewport()) {
+        activateView('chat');
       }
       activeRole = role;
       tabButtons.forEach(function (b) {
@@ -2107,14 +2172,18 @@
 
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) {
-        clearUnreadBadge();
+        if (!isNarrowViewport() || currentView === 'chat') {
+          clearUnreadBadge();
+        }
         if (activeRole) {
           loadChat(activeRole, true);
         }
       }
     });
     window.addEventListener('focus', function () {
-      clearUnreadBadge();
+      if (!isNarrowViewport() || currentView === 'chat') {
+        clearUnreadBadge();
+      }
       if (activeRole) {
         loadChat(activeRole, true);
       }

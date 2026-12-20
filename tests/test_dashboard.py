@@ -1507,15 +1507,19 @@ class DashboardTestCase(unittest.TestCase):
         self.assertEqual(ev3['video_label'], 'Join Zoom')
         self.assertEqual(ev3['passcode'], 'Z123')
 
-        # Home page renders separated Calendar and Notes tabs, Join buttons, and alert banner
+        # Home page renders separated Calendar and Notes tabs, Join buttons, mobile Chat tab, and alert banner
         _, _, home_html = self.request('GET', '/')
         self.assertIn('data-view="calendar"', home_html)
         self.assertIn('data-view="notes"', home_html)
+        self.assertIn('data-view="chat"', home_html)
+        self.assertIn('id="mobile-chat-badge"', home_html)
         self.assertNotIn('data-view="calendar-notes"', home_html)
         self.assertIn('Join Teams', home_html)
         self.assertIn('Join Meet', home_html)
         self.assertIn('meeting-alert-banner', home_html)
         self.assertNotIn('javascript:alert(1)', home_html)
+        self.assertIn('@media (max-width: 959px)', dashboard.STYLESHEET)
+        self.assertIn('@media (max-width: 640px)', dashboard.STYLESHEET)
 
         # Symlinked calendar_filters.json is refused with 403
         outside_f = tempfile.TemporaryDirectory()

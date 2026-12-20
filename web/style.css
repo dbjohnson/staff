@@ -175,6 +175,7 @@ a.file-link:hover {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr) 420px;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg);
 }
@@ -188,13 +189,22 @@ a.file-link:hover {
   border-right: 1px solid var(--border);
   padding: 0.9rem 0.75rem;
   height: 100vh;
+  height: 100dvh;
   overflow-y: auto;
   gap: 1rem;
+  min-width: 0;
 }
 .rail-top {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+  min-width: 0;
+}
+.rail-header-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
 }
 .rail-brand {
   display: flex;
@@ -274,6 +284,13 @@ a.file-link:hover {
   background: var(--surface);
   color: var(--accent-link);
 }
+.rail-tab-chat {
+  display: none;
+}
+#mobile-chat-badge.has-unread {
+  background: var(--danger-fg);
+  color: #ffffff;
+}
 .rail-bottom {
   display: flex;
   flex-direction: column;
@@ -291,6 +308,7 @@ a.file-link:hover {
 /* Center Workspace */
 .center-pane {
   height: 100vh;
+  height: 100dvh;
   overflow-y: auto;
   padding: 1rem 1.2rem 2rem;
   min-width: 0;
@@ -414,9 +432,10 @@ section.panel, .card {
 }
 .compact-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.65rem;
+  gap: 0.5rem 0.65rem;
   padding: 0.52rem 0.4rem;
   border-bottom: 1px solid var(--border);
   border-radius: 6px;
@@ -480,9 +499,10 @@ section.panel, .card {
 }
 .cal-event-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.55rem;
+  gap: 0.45rem 0.55rem;
   padding: 0.42rem 0.35rem;
   border-bottom: 1px solid var(--border);
   border-radius: 5px;
@@ -543,9 +563,10 @@ section.panel, .card {
 }
 .meeting-alert-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.55rem 0.75rem;
   padding: 0.65rem 0.85rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--warn-border, #d97706);
@@ -645,6 +666,7 @@ section.panel, .card {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   background: var(--surface);
   border-left: 1px solid var(--border);
   min-width: 0;
@@ -725,7 +747,7 @@ section.panel, .card {
   background: var(--surface);
   font-size: 0.88rem;
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 .chat-msg.role-user {
   background: var(--accent-soft);
@@ -863,7 +885,7 @@ section.panel, .card {
 }
 .chat-att-thumb {
   display: block;
-  max-width: 240px;
+  max-width: min(240px, 100%);
   max-height: 180px;
   width: auto;
   height: auto;
@@ -1147,7 +1169,8 @@ textarea.md-editor {
   border-radius: var(--radius-sm);
   background: var(--surface-alt);
 }
-.drawer-img {
+.drawer-img,
+.preview-image {
   max-width: 100%;
   height: auto;
   border: 1px solid var(--border);
@@ -1215,6 +1238,9 @@ textarea.md-editor {
   margin: 0.8rem 0;
 }
 .md table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
   margin: 0.55rem 0;
   border: 1px solid var(--border);
 }
@@ -1283,63 +1309,211 @@ h3.group-title {
   gap: 0.4rem;
 }
 
-/* Collapse 2-column Today grid on medium screens so Calendar never cramps */
-@media (max-width: 1360px) {
+/* Smooth fluid proportions on medium desktop / split-screen windows */
+@media (max-width: 1399px) {
+  .cockpit-shell {
+    grid-template-columns: 176px minmax(0, 1fr) clamp(300px, 34vw, 390px);
+  }
   .today-grid {
     grid-template-columns: 1fr;
   }
 }
 
-/* Responsive breakpoint below 1100px */
-@media (max-width: 1099px) {
-  .cockpit-shell {
-    grid-template-columns: 1fr;
-    height: auto;
-    overflow: visible;
-  }
-  .left-rail {
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    padding: 0.75rem 0.9rem;
-    gap: 0.65rem;
-  }
-  .rail-top {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .rail-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 0.3rem;
-  }
-  .rail-tab {
-    width: auto;
-    padding: 0.35rem 0.6rem;
-  }
-  .rail-bottom {
-    flex-direction: row;
-    flex-wrap: wrap;
-    border-top: none;
-    padding-top: 0;
-  }
-  .rail-btn { width: auto; }
-  .center-pane {
-    height: auto;
-    overflow: visible;
-    padding: 0.9rem;
-  }
+@media (max-width: 1260px) {
   .summary-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .today-grid {
-    grid-template-columns: 1fr;
+  .center-pane {
+    padding: 0.85rem 0.95rem 1.75rem;
+  }
+}
+
+/* Narrow windows, tablets, and mobile: compact top bar + full-screen Chat tab */
+@media (max-width: 959px) {
+  .cockpit-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .left-rail {
+    flex-shrink: 0;
+    height: auto;
+    overflow: visible;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 0.55rem 0.75rem 0;
+    gap: 0.45rem;
+  }
+  .rail-top {
+    gap: 0.5rem;
+  }
+  .rail-header-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .rail-brand {
+    padding: 0;
+  }
+  .rail-brand-text {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .rail-clock {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.24rem 0.5rem;
+    white-space: nowrap;
+  }
+  .rail-nav {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 0.25rem;
+    padding-bottom: 0.45rem;
+  }
+  .rail-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .rail-tab {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    gap: 0.4rem;
+    padding: 0.36rem 0.65rem;
+    font-size: 0.84rem;
+  }
+  .rail-tab-chat {
+    display: inline-flex;
+  }
+  .rail-bottom {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    border-top: 1px solid var(--border);
+    padding: 0.42rem 0 0.5rem;
+    gap: 0.35rem;
+  }
+  .rail-bottom::-webkit-scrollbar {
+    display: none;
+  }
+  .rail-btn {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 0.32rem 0.6rem;
+    font-size: 0.78rem;
+  }
+  .center-pane {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 0.75rem 0.85rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
   }
   .chat-pane {
-    height: 75vh;
+    display: none;
+  }
+  .cockpit-shell.chat-active .center-pane {
+    display: none;
+  }
+  .cockpit-shell.chat-active .chat-pane {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     border-left: none;
-    border-top: 1px solid var(--border);
+    border-top: none;
+  }
+  .chat-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 0.1rem;
+  }
+  .chat-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .chat-tab {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .chat-composer-wrap {
+    padding-bottom: calc(0.65rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Mobile phones */
+@media (max-width: 640px) {
+  .rail-clock-tz {
+    display: none;
+  }
+  .card, section.panel {
+    padding: 0.75rem 0.8rem;
+  }
+  .summary-strip {
+    gap: 0.45rem;
+  }
+  .metric-tile {
+    padding: 0.52rem 0.68rem;
+  }
+  .metric-value {
+    font-size: 1.2rem;
+  }
+  .cal-event-row,
+  .compact-row,
+  .meeting-alert-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cal-event-info {
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+  .cal-time {
+    min-width: 0;
+  }
+  .compact-actions,
+  .cal-event-actions,
+  .meeting-alert-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .search-input {
+    max-width: 100%;
+    width: 100%;
+  }
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .slide-drawer {
+    width: 100vw;
+    max-width: 100vw;
+    border-left: none;
+  }
+  input[type="text"],
+  input[type="search"],
+  input[type="date"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  .chat-composer textarea {
+    min-height: 54px;
+    font-size: 16px;
+  }
+  .chat-composer-tools .panel-sub {
+    display: none;
   }
 }
