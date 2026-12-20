@@ -112,6 +112,7 @@
   var currentView = 'today';
   var lastWorkspaceView = 'today';
   var onChatTabActivated = null;
+  var onChatTabDeactivated = null;
 
   function isNarrowViewport() {
     if (window.matchMedia) {
@@ -125,6 +126,7 @@
     if (viewName === 'chat' && !isNarrowViewport()) {
       viewName = lastWorkspaceView || 'today';
     }
+    var prevView = currentView;
     currentView = viewName;
     if (viewName !== 'chat') {
       lastWorkspaceView = viewName;
@@ -146,6 +148,9 @@
       viewPanes.forEach(function (pane) {
         pane.classList.toggle('hidden', pane.dataset.view !== viewName);
       });
+      if (prevView === 'chat' && onChatTabDeactivated) {
+        onChatTabDeactivated();
+      }
     } else if (onChatTabActivated) {
       onChatTabActivated();
     }
@@ -2346,6 +2351,23 @@
       }
     }
 
+    function isChatActivelyViewed() {
+      return !document.hidden && document.hasFocus() && (!isNarrowViewport() || currentView === 'chat');
+    }
+
+    function reportChatInactive(role) {
+      if (!role) return;
+      try {
+        fetch('/api/chat/' + encodeURIComponent(role) + '?presence=0', {
+          method: 'GET',
+          keepalive: true,
+          headers: { 'Accept': 'application/json' }
+        }).catch(function () {});
+      } catch (_err) {
+        // Ignore unload errors
+      }
+    }
+
     async function loadChat(role, keepScroll) {
       if (!role) return;
       stopPolling();
@@ -2354,7 +2376,8 @@
         clearFeedback(chatFeedback);
       }
       try {
-        var data = await getJson('/api/chat/' + encodeURIComponent(role) + '?messages=25');
+        var activeFlag = isChatActivelyViewed() ? '1' : '0';
+        var data = await getJson('/api/chat/' + encodeURIComponent(role) + '?messages=25&active=' + activeFlag);
         if (seq !== requestSeq || role !== activeRole) return;
 
         var prevData = lastDataByRole[role] || null;
@@ -2461,6 +2484,15 @@
       if (chatInput) {
         chatInput.focus();
       }
+      if (activeRole) {
+        loadChat(activeRole, true);
+      }
+    };
+
+    onChatTabDeactivated = function () {
+      if (activeRole) {
+        reportChatInactive(activeRole);
+      }
     };
 
     focusChatRoleImpl = function (role, prefillText) {
@@ -2485,13 +2517,17 @@
     };
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) {
-        if (!isNarrowViewport() || currentView === 'chat') {
-          clearUnreadBadge();
-        }
+      if (document.hidden) {
         if (activeRole) {
-          loadChat(activeRole, true);
+          reportChatInactive(activeRole);
         }
+        return;
+      }
+      if (!isNarrowViewport() || currentView === 'chat') {
+        clearUnreadBadge();
+      }
+      if (activeRole) {
+        loadChat(activeRole, true);
       }
     });
     window.addEventListener('focus', function () {
@@ -2500,6 +2536,16 @@
       }
       if (activeRole) {
         loadChat(activeRole, true);
+      }
+    });
+    window.addEventListener('blur', function () {
+      if (activeRole) {
+        reportChatInactive(activeRole);
+      }
+    });
+    window.addEventListener('pagehide', function () {
+      if (activeRole) {
+        reportChatInactive(activeRole);
       }
     });
     chatPanel.addEventListener('pointerdown', clearUnreadBadge);

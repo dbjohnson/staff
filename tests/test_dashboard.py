@@ -1996,11 +1996,32 @@ class DashboardTestCase(unittest.TestCase):
         self.assertEqual(sent3, [('reply', 'chief')])
         self.assertEqual(self.ntfy_calls[-1]['message'], 'Done. Check rtm.md.')
 
-        # Waiting-for-input triggers priority 4 warning
+        # Waiting-for-input triggers priority 4 warning when chat is NOT active
         t3_state['waiting'] = True
         sent4 = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
         self.assertEqual(sent4, [('waiting', 'chief')])
         self.assertEqual(self.ntfy_calls[-1]['priority'], 4)
+
+        # Active chat window suppresses ntfy reply pushes, and ?presence=0 re-enables them
+        t3_state['waiting'] = False
+        self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        status, _, _ = self.request('GET', '/api/chat/chief?messages=5&active=1')
+        self.assertEqual(status, 200)
+        self.assertTrue(self.server.ntfy_monitor.is_chat_active('chief'))
+        t3_state['msgs'].append({'role': 'assistant', 'runId': 'r3', 'text': 'Seen live on screen.'})
+        sent_suppressed = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        self.assertEqual(sent_suppressed, [])
+
+        # Blur / tab hide sends ?presence=0 without invoking T3 CLI, re-enabling ntfy pushes
+        t3_calls_before = len(self.t3_calls)
+        status, _, _ = self.request('GET', '/api/chat/chief?presence=0')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.t3_calls), t3_calls_before)
+        self.assertFalse(self.server.ntfy_monitor.is_chat_active('chief'))
+        t3_state['msgs'].append({'role': 'assistant', 'runId': 'r4', 'text': 'Reply while away.'})
+        sent_resumed = self.server.ntfy_monitor.poll_once(now=t_minus_1m)
+        self.assertEqual(sent_resumed, [('reply', 'chief')])
+        self.assertEqual(self.ntfy_calls[-1]['message'], 'Reply while away.')
 
         # Clear token works and symlinked ntfy.json is refused with 403
         status, _, body = self.post_json('/api/ntfy', {'clear_token': True})

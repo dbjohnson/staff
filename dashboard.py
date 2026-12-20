@@ -25,6 +25,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -696,8 +697,23 @@ class NtfyMonitor:
         self._sent_meetings = set()
         self._last_asst = {}
         self._last_waiting = {}
+        self._presence_lock = threading.Lock()
+        self._active_chat_until = {}
         self._stop_event = threading.Event()
         self._thread = None
+
+    def mark_chat_active(self, role, is_active, ttl_seconds=12.0):
+        if not role:
+            return
+        with self._presence_lock:
+            if is_active:
+                self._active_chat_until[role] = time.monotonic() + float(ttl_seconds)
+            else:
+                self._active_chat_until.pop(role, None)
+
+    def is_chat_active(self, role):
+        with self._presence_lock:
+            return self._active_chat_until.get(role, 0.0) > time.monotonic()
 
     def poll_once(self, now=None):
         sent = []
@@ -788,39 +804,42 @@ class NtfyMonitor:
 
                 prev_key = self._last_asst[role]
                 prev_waiting = self._last_waiting.get(role, False)
+                viewer_active = self.is_chat_active(role)
 
                 if waiting and not prev_waiting:
-                    try:
-                        self.ntfy_sender(
-                            server_url=server_url,
-                            topic=topic,
-                            title=f'{title} needs your input',
-                            message=_plain_preview_text(cur_text) or 'A staff thread is waiting for your input.',
-                            priority=4,
-                            tags=['warning'],
-                            click=dash_url or None,
-                            actions=None,
-                            token=token,
-                        )
-                        sent.append(('waiting', role))
-                    except NtfyError:
-                        pass
+                    if not viewer_active:
+                        try:
+                            self.ntfy_sender(
+                                server_url=server_url,
+                                topic=topic,
+                                title=f'{title} needs your input',
+                                message=_plain_preview_text(cur_text) or 'A staff thread is waiting for your input.',
+                                priority=4,
+                                tags=['warning'],
+                                click=dash_url or None,
+                                actions=None,
+                                token=token,
+                            )
+                            sent.append(('waiting', role))
+                        except NtfyError:
+                            pass
                 elif (not running) and cur_key and cur_key != prev_key:
-                    try:
-                        self.ntfy_sender(
-                            server_url=server_url,
-                            topic=topic,
-                            title=title,
-                            message=_plain_preview_text(cur_text) or 'New reply waiting in Staff dashboard.',
-                            priority=3,
-                            tags=['speech_balloon'],
-                            click=dash_url or None,
-                            actions=None,
-                            token=token,
-                        )
-                        sent.append(('reply', role))
-                    except NtfyError:
-                        pass
+                    if not viewer_active:
+                        try:
+                            self.ntfy_sender(
+                                server_url=server_url,
+                                topic=topic,
+                                title=title,
+                                message=_plain_preview_text(cur_text) or 'New reply waiting in Staff dashboard.',
+                                priority=3,
+                                tags=['speech_balloon'],
+                                click=dash_url or None,
+                                actions=None,
+                                token=token,
+                            )
+                            sent.append(('reply', role))
+                        except NtfyError:
+                            pass
 
                 if not running or waiting:
                     self._last_asst[role] = cur_key
@@ -4749,6 +4768,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raw_role = path[len('/api/chat/'):]
             try:
                 role = validate_route_segment(raw_role, 'role')
+                if params.get('presence') == ['0']:
+                    if not head_only:
+                        self.server.ntfy_monitor.mark_chat_active(role, False)
+                    self._send_json(200, {'ok': True}, head_only=head_only)
+                    return
+                if not head_only:
+                    active_param = params.get('active', [''])[-1]
+                    if active_param == '1':
+                        self.server.ntfy_monitor.mark_chat_active(role, True)
+                    elif active_param == '0':
+                        self.server.ntfy_monitor.mark_chat_active(role, False)
                 limit = 25
                 if 'messages' in params and params['messages']:
                     try:
