@@ -1,0 +1,9 @@
+# Private state and per-machine configuration
+/.staff/
+/reports/
+/memory/private/
+*.sqlite*
+*.db*
+.env*
+__pycache__/
+*.py[cod]
