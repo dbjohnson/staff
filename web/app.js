@@ -2344,7 +2344,6 @@
           renderAttachmentTray();
           pending.sending = false;
           setChatStatusBadge('working', 'working');
-          showFeedback(chatFeedback, 'Message received. Working on a reply...', false);
           renderMessages(currentData.messages || [], {
             forceScroll: true,
             pending: pending,
