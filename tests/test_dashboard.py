@@ -2171,6 +2171,28 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn("window.addEventListener('online'", js_body)
         self.assertIn("ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing", js_body)
 
+    def test_holiday_workshop_routes_and_csp(self):
+        status, headers, html_text = self.request('GET', '/holiday')
+        self.assertEqual(status, 200)
+        self.assertSecurityHeaders(headers)
+        self.assertIn('North Pole Labs', html_text)
+        self.assertIn('id="holiday-canvas"', html_text)
+        self.assertIn('src="/holiday.js"', html_text)
+        self.assertIn('href="/holiday.css"', html_text)
+        self.assertNotIn('onclick=', html_text)
+        self.assertIn('Nakaya Crystal Chamber', html_text)
+        self.assertIn('Christmas Break Unwind Checklist', html_text)
+
+        for asset_path, ctype in (
+            ('/holiday.css', 'text/css'),
+            ('/holiday.js', 'application/javascript'),
+        ):
+            st, hdrs, raw = self.request('GET', asset_path)
+            self.assertEqual(st, 200)
+            self.assertSecurityHeaders(hdrs)
+            self.assertIn(ctype, hdrs.get('content-type', ''))
+            self.assertGreater(len(raw), 500)
+
 
 if __name__ == '__main__':
     unittest.main()
