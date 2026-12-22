@@ -1205,6 +1205,20 @@
       return;
     }
 
+    var calDismissBtn = ev.target.closest('.js-dismiss-calendar-event');
+    if (calDismissBtn) {
+      ev.preventDefault();
+      dismissCalendarEvent(calDismissBtn);
+      return;
+    }
+
+    var calRestoreBtn = ev.target.closest('.js-restore-calendar-events');
+    if (calRestoreBtn) {
+      ev.preventDefault();
+      restoreCalendarEvents(calRestoreBtn);
+      return;
+    }
+
     var editBtn = ev.target.closest('.js-edit-commitment');
     if (editBtn && slideDrawer) {
       ev.preventDefault();
@@ -1510,10 +1524,106 @@
     searchInput.addEventListener('input', applyCommitmentFilter);
   }
 
-  // Calendar sync handler
+  // Calendar sync, dismiss, and restore handlers
+  function getActiveCalendarFeedbackEl() {
+    if (currentView === 'calendar') {
+      return document.getElementById('calendar-feedback') || document.getElementById('today-calendar-feedback');
+    }
+    return document.getElementById('today-calendar-feedback') || document.getElementById('calendar-feedback');
+  }
+
+  function showCalendarUndoFeedback(title, dismissKey) {
+    var fb = getActiveCalendarFeedbackEl();
+    if (!fb) return;
+    clearChildren(fb);
+    fb.className = 'feedback feedback-ok';
+    fb.classList.remove('hidden');
+    var msg = document.createElement('span');
+    msg.textContent = 'Dismissed "' + (title || 'event') + '". ';
+    fb.appendChild(msg);
+    var undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'btn btn-sm btn-ghost';
+    undoBtn.textContent = 'Undo';
+    undoBtn.addEventListener('click', async function () {
+      undoBtn.disabled = true;
+      try {
+        await postJson('/api/calendar/restore', { dismiss_key: dismissKey });
+        window.location.reload();
+      } catch (err) {
+        showFeedback(fb, err.message, true);
+      }
+    });
+    fb.appendChild(undoBtn);
+  }
+
+  async function dismissCalendarEvent(triggerBtn) {
+    if (isReadOnly()) return;
+    var dismissKey = triggerBtn.dataset.dismissKey || '';
+    var eventId = triggerBtn.dataset.eventId || '';
+    var title = triggerBtn.dataset.title || '';
+    var start = triggerBtn.dataset.start || '';
+    if (!dismissKey && !eventId && !title) return;
+    triggerBtn.disabled = true;
+    var fb = getActiveCalendarFeedbackEl();
+    clearFeedback(fb);
+    try {
+      var data = await postJson('/api/calendar/dismiss', {
+        dismiss_key: dismissKey,
+        event_id: eventId,
+        title: title,
+        start: start
+      });
+      var keyToRemove = data.dismissed_key || dismissKey;
+      document.querySelectorAll('.cal-event-row').forEach(function (row) {
+        if (row.dataset.dismissKey === keyToRemove) {
+          var group = row.closest('.cal-day-group');
+          var cardBody = row.closest('.cal-card-body');
+          row.remove();
+          if (group && !group.querySelector('.cal-event-row')) {
+            group.remove();
+          }
+          if (cardBody && !cardBody.querySelector('.cal-event-row')) {
+            clearChildren(cardBody);
+            var empty = document.createElement('div');
+            empty.className = 'empty-state';
+            empty.textContent = 'No upcoming meetings or reservations.';
+            cardBody.appendChild(empty);
+          }
+        }
+      });
+      var countEl = document.getElementById('today-cal-count');
+      if (countEl && Array.isArray(data.events)) {
+        countEl.textContent = String(data.events.length);
+      }
+      var railCount = document.querySelector('.rail-tab[data-view="calendar"] .rail-count');
+      if (railCount && Array.isArray(data.events)) {
+        railCount.textContent = String(data.events.length);
+      }
+      showCalendarUndoFeedback(title, keyToRemove);
+    } catch (err) {
+      triggerBtn.disabled = false;
+      showFeedback(fb, err.message, true);
+    }
+  }
+
+  async function restoreCalendarEvents(triggerBtn) {
+    if (isReadOnly()) return;
+    triggerBtn.disabled = true;
+    var fb = getActiveCalendarFeedbackEl();
+    clearFeedback(fb);
+    try {
+      await postJson('/api/calendar/restore', { all: true });
+      window.location.reload();
+    } catch (err) {
+      triggerBtn.disabled = false;
+      showFeedback(fb, err.message, true);
+    }
+  }
+
   async function syncCalendar(triggerBtn) {
     if (isReadOnly()) return;
-    var fb = document.getElementById('calendar-feedback');
+    var fb = getActiveCalendarFeedbackEl();
     clearFeedback(fb);
     var allSyncBtns = Array.prototype.slice.call(document.querySelectorAll('.js-sync-calendar'));
     allSyncBtns.forEach(function (b) {

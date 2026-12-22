@@ -1425,15 +1425,31 @@ class DashboardTestCase(unittest.TestCase):
                         'start': '2026-12-20T09:00:00-05:00',
                         'end': '2026-12-20T09:30:00-05:00',
                         'location': 'Zoom',
+                        'video_url': 'https://us02web.zoom.us/j/123456789',
                         'attendees': ['Bryan', 'Alex'],
                     },
                     {
                         'event_id': 'evt-200',
                         'calendar_id': 'primary',
-                        'title': 'Board Prep',
-                        'start': '2026-12-21T14:00:00-05:00',
-                        'end': '2026-12-21T15:00:00-05:00',
+                        'title': 'Dinner at Zingerman\'s Roadhouse',
+                        'start': '2026-12-21T19:00:00-05:00',
+                        'end': '2026-12-21T20:30:00-05:00',
+                        'description': 'OpenTable reservation confirmed. Confirmation # OT88921.',
                         'attendees': ['Bryan'],
+                    },
+                    {
+                        'event_id': 'evt-cruft-1',
+                        'calendar_id': 'primary',
+                        'title': 'Charlie Korner\'s Birthday',
+                        'start': '2026-12-22',
+                        'end': '2026-12-23',
+                    },
+                    {
+                        'event_id': 'evt-cruft-2',
+                        'calendar_id': 'primary',
+                        'title': 'Tick/heartworm meds',
+                        'start': '2026-12-23',
+                        'end': '2026-12-24',
                     },
                 ],
             }
@@ -1444,10 +1460,42 @@ class DashboardTestCase(unittest.TestCase):
         self.assertSecurityHeaders(headers)
         cal = json.loads(body)
         self.assertTrue(cal['present'])
-        self.assertEqual(len(cal['events']), 2)
+        self.assertTrue(cal['require_meeting_or_reservation'])
+        self.assertEqual([ev['event_id'] for ev in cal['events']], ['evt-100', 'evt-200'])
+        self.assertEqual(cal['filtered_count'], 2)
         self.assertEqual(cal['events'][0]['note_name'], '2026-12-20-sync.md')
         self.assertIsNone(cal['events'][1]['note_name'])
+        self.assertEqual(cal['events'][1]['reservation_info'], 'Conf. OT88921')
         self.assertEqual(len(cal['days']), 2)
+
+        # Dismissing a calendar event persists in .staff/calendar_filters.json and hides it
+        status, _, _ = self.post_json('/api/calendar/dismiss', {'event_id': 'evt-200'}, csrf=False)
+        self.assertEqual(status, 403)
+        status, _, _ = self.post_json('/api/calendar/dismiss', {'event_id': 'evt-200'}, server=ro_server)
+        self.assertEqual(status, 405)
+        status, _, body = self.post_json('/api/calendar/dismiss', {
+            'event_id': 'evt-200',
+            'title': 'Dinner at Zingerman\'s Roadhouse',
+            'start': '2026-12-21T19:00:00-05:00',
+        })
+        self.assertEqual(status, 200)
+        after_dismiss = json.loads(body)
+        self.assertEqual([ev['event_id'] for ev in after_dismiss['events']], ['evt-100'])
+        self.assertEqual(after_dismiss['dismissed_count'], 1)
+        self.assertEqual(after_dismiss['dismissed_key'], 'id:evt-200')
+
+        # Home HTML includes dismiss icon button and restore button when dismissed items exist
+        _, _, dismiss_html = self.request('GET', '/')
+        self.assertIn('js-dismiss-calendar-event', dismiss_html)
+        self.assertIn('js-restore-calendar-events', dismiss_html)
+        self.assertNotIn('Dinner at Zingerman', dismiss_html)
+
+        # Restoring brings the event back
+        status, _, body = self.post_json('/api/calendar/restore', {'dismiss_key': 'id:evt-200'})
+        self.assertEqual(status, 200)
+        after_restore = json.loads(body)
+        self.assertEqual([ev['event_id'] for ev in after_restore['events']], ['evt-100', 'evt-200'])
+        self.assertEqual(after_restore['dismissed_count'], 0)
 
         cache_file = self.root / '.staff/calendar_cache.json'
         self.assertTrue(cache_file.is_file())

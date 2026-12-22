@@ -308,6 +308,7 @@ ICONS = {
     'key': '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6M15.5 7.5 19 11"/>',
     'expand': '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
     'collapse': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    'ticket': '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2m0 10v2m0-8v2"/>',
 }
 
 
@@ -1957,6 +1958,20 @@ VIDEO_URL_RE = re.compile(
 )
 MEETING_ID_RE = re.compile(r'(?:Meeting\s+ID|Conference\s+ID)\s*[:#]\s*([0-9][0-9 \-]{4,28})', re.IGNORECASE)
 PASSCODE_RE = re.compile(r'(?:Passcode|Password|PIN)\s*[:#]\s*([A-Za-z0-9_\-]{3,32})', re.IGNORECASE)
+RESERVATION_CODE_RE = re.compile(
+    r'\b(?:confirmation(?:\s+(?:code|number|no\.?|id))?|record\s+locator|booking(?:\s+(?:ref(?:erence)?|code|number|id))?|'
+    r'reservation(?:\s+(?:code|number|no\.?|id))?|itinerary(?:\s+(?:number|no\.?|id))?)\s*(?:[:#]|is\s+)\s*'
+    r'([A-Z0-9][A-Z0-9\-]{3,20})\b',
+    re.IGNORECASE,
+)
+RESERVATION_KEYWORD_RE = re.compile(
+    r'\b(?:reservation|reserved|opentable|resy|exploretock|sevenrooms|flight\s+(?:to|from|\d|#)|'
+    r'boarding\s+pass|amtrak|stay\s+at\b|hotel\b|airbnb|vrbo|marriott|hilton|hyatt|westin|sheraton|'
+    r'four\s+seasons|ritz[\s-]carlton|check[\s-]in\b|car\s+rental|rental\s+car|hertz|national\s+car|'
+    r'enterprise\s+rent|avis\s+rental|delta\s+air|united\s+airlines|american\s+airlines|southwest\s+air|'
+    r'jetblue|alaska\s+air|table\s+for\s+\d+|ticketmaster|eventbrite|stubhub)\b',
+    re.IGNORECASE,
+)
 
 
 def _safe_http_url(raw_url):
@@ -2068,6 +2083,32 @@ def _extract_meeting_join_info(raw):
     }
 
 
+def _extract_reservation_info(raw):
+    explicit = _clean_single_line(raw.get('reservation_info') or raw.get('reservationInfo') or '', 96)
+    if explicit:
+        return explicit
+    title = str(raw.get('title') or raw.get('summary') or '')
+    location = str(raw.get('location') or '')
+    description = str(raw.get('description') or '')
+    source = raw.get('source') if isinstance(raw.get('source'), dict) else {}
+    source_title = _clean_single_line(source.get('title') or '', 64)
+    source_url = _safe_http_url(source.get('url') or '')
+    event_type = str(raw.get('eventType') or raw.get('event_type') or '').strip()
+
+    combined = '\n'.join(p for p in (title, location, description, source_title, source_url) if p)
+    m_code = RESERVATION_CODE_RE.search(combined)
+    if m_code:
+        code = _clean_single_line(m_code.group(1), 24)
+        if code and not code.lower() in ('email', 'details', 'info', 'below', 'here', 'sent', 'your'):
+            return f'Conf. {code}'
+    if event_type.lower() == 'fromgmail':
+        return source_title or 'Reservation'
+    m_kw = RESERVATION_KEYWORD_RE.search(combined)
+    if m_kw:
+        return _clean_single_line(source_title or 'Reservation', 64)
+    return ''
+
+
 def _normalize_calendar_event(raw):
     if not isinstance(raw, dict):
         return None
@@ -2101,7 +2142,8 @@ def _normalize_calendar_event(raw):
     if not isinstance(attendee_count, int):
         attendee_count = len(attendees)
     join_info = _extract_meeting_join_info(raw)
-    return {
+    reservation_info = _extract_reservation_info(raw)
+    ev = {
         'event_id': event_id,
         'calendar_id': calendar_id,
         'title': title,
@@ -2119,7 +2161,32 @@ def _normalize_calendar_event(raw):
         'dial_in': join_info['dial_in'],
         'html_link': join_info['html_link'],
         'organizer': join_info['organizer'],
+        'reservation_info': reservation_info,
     }
+    ev['dismiss_key'] = _calendar_dismiss_key(ev)
+    return ev
+
+
+def _calendar_dismiss_key(ev):
+    event_id = str(ev.get('event_id') or '').strip()
+    if event_id:
+        return f'id:{event_id}'
+    start = str(ev.get('start') or '').strip()
+    title = str(ev.get('title') or '').strip().casefold()
+    return f'ev:{start}|{title}'
+
+
+def has_meeting_or_reservation_info(ev):
+    """Return True if an event has a video/dial-in meeting link or reservation info."""
+    if not isinstance(ev, dict):
+        return False
+    return bool(
+        (ev.get('video_url') or '').strip()
+        or (ev.get('dial_in') or '').strip()
+        or (ev.get('meeting_code') or '').strip()
+        or (ev.get('passcode') or '').strip()
+        or (ev.get('reservation_info') or '').strip()
+    )
 
 
 def _format_event_day_and_time(ev):
@@ -2177,29 +2244,123 @@ def load_calendar_filters(root):
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _extract_dismissed_keys(filters):
+    keys = set()
+    for entry in (filters.get('dismissed_events') or []):
+        if isinstance(entry, str) and entry.strip():
+            keys.add(entry.strip())
+        elif isinstance(entry, dict):
+            k = str(entry.get('key') or '').strip()
+            if k:
+                keys.add(k)
+    return keys
+
+
+def save_calendar_filters(root, filters):
+    staff_dir = ensure_staff_dir(root)
+    path = staff_dir / 'calendar_filters.json'
+    if path.is_symlink():
+        raise UnsafePathError('Refusing symlinked calendar_filters.json.')
+    atomic_write_text(
+        staff_dir,
+        'calendar_filters.json',
+        json.dumps(filters, ensure_ascii=False, indent=2) + '\n',
+        must_exist=False,
+    )
+
+
+def dismiss_calendar_event(root, payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected JSON object.')
+    dismiss_key = str(payload.get('dismiss_key') or '').strip()
+    event_id = str(payload.get('event_id') or '').strip()
+    title = _clean_single_line(payload.get('title') or '', 120)
+    start = _clean_single_line(payload.get('start') or '', 64)
+    if not dismiss_key:
+        if event_id:
+            dismiss_key = f'id:{event_id}'
+        elif start or title:
+            dismiss_key = f'ev:{start}|{title.casefold()}'
+        else:
+            raise ValueError('Missing event identifier to dismiss.')
+    if len(dismiss_key) > 240 or any(ch in dismiss_key for ch in ('\r', '\n', '\x00')):
+        raise ValueError('Invalid event identifier.')
+
+    filters = load_calendar_filters(root)
+    existing_raw = filters.get('dismissed_events')
+    dismissed = list(existing_raw) if isinstance(existing_raw, list) else []
+    known = _extract_dismissed_keys({'dismissed_events': dismissed})
+    if dismiss_key not in known:
+        dismissed.append({
+            'key': dismiss_key,
+            'title': title or dismiss_key,
+            'start': start,
+            'dismissed_at': datetime.now(TZ).isoformat(timespec='seconds'),
+        })
+        filters['dismissed_events'] = dismissed[-200:]
+        save_calendar_filters(root, filters)
+    cal = load_calendar(root)
+    cal['ok'] = True
+    cal['dismissed_key'] = dismiss_key
+    return cal
+
+
+def restore_calendar_events(root, payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected JSON object.')
+    restore_all = bool(payload.get('all', False))
+    target_key = str(payload.get('dismiss_key') or '').strip()
+    if not restore_all and not target_key:
+        raise ValueError('Provide dismiss_key or all=true.')
+    filters = load_calendar_filters(root)
+    existing_raw = filters.get('dismissed_events')
+    dismissed = list(existing_raw) if isinstance(existing_raw, list) else []
+    if restore_all:
+        next_dismissed = []
+    else:
+        next_dismissed = []
+        for entry in dismissed:
+            k = entry.strip() if isinstance(entry, str) else str((entry or {}).get('key') or '').strip()
+            if k != target_key:
+                next_dismissed.append(entry)
+    filters['dismissed_events'] = next_dismissed
+    save_calendar_filters(root, filters)
+    cal = load_calendar(root)
+    cal['ok'] = True
+    return cal
+
+
 def should_exclude_calendar_event(ev, filters):
-    """Return True if an event matches any user-configured private calendar filter."""
-    if not filters:
-        return False
+    """Return True if an event is dismissed, fails default meeting/reservation filter, or matches private filters."""
+    cfg = filters if isinstance(filters, dict) else {}
     title = (ev.get('title') or '').strip()
     title_low = title.casefold()
     event_id = (ev.get('event_id') or '').strip()
     cal_id = (ev.get('calendar_id') or '').strip().casefold()
+    dismiss_key = ev.get('dismiss_key') or _calendar_dismiss_key(ev)
 
-    excl_cals = {str(x).strip().casefold() for x in (filters.get('exclude_calendars') or []) if str(x).strip()}
+    dismissed_keys = _extract_dismissed_keys(cfg)
+    if dismiss_key in dismissed_keys or (event_id and f'id:{event_id}' in dismissed_keys):
+        return True
+
+    require_mr = cfg.get('require_meeting_or_reservation', True)
+    if require_mr and not has_meeting_or_reservation_info(ev):
+        return True
+
+    excl_cals = {str(x).strip().casefold() for x in (cfg.get('exclude_calendars') or []) if str(x).strip()}
     if cal_id and cal_id in excl_cals:
         return True
 
-    for prefix in (filters.get('exclude_event_id_prefixes') or []):
+    for prefix in (cfg.get('exclude_event_id_prefixes') or []):
         p = str(prefix or '').strip()
         if p and event_id.startswith(p):
             return True
 
-    excl_titles = {str(x).strip().casefold() for x in (filters.get('exclude_exact_titles') or []) if str(x).strip()}
+    excl_titles = {str(x).strip().casefold() for x in (cfg.get('exclude_exact_titles') or []) if str(x).strip()}
     if title_low and title_low in excl_titles:
         return True
 
-    for pattern in (filters.get('exclude_title_regex') or []):
+    for pattern in (cfg.get('exclude_title_regex') or []):
         pat = str(pattern or '').strip()
         if not pat:
             continue
@@ -2209,7 +2370,7 @@ def should_exclude_calendar_event(ev, filters):
         except re.error:
             continue
 
-    if filters.get('exclude_zero_duration_solo'):
+    if cfg.get('exclude_zero_duration_solo'):
         start = (ev.get('start') or '').strip()
         end = (ev.get('end') or '').strip()
         attendees = ev.get('attendees') or []
@@ -2230,6 +2391,8 @@ def load_calendar(root):
         'events': [],
         'days': [],
         'filtered_count': 0,
+        'dismissed_count': 0,
+        'require_meeting_or_reservation': True,
         'error': None,
     }
     if staff_dir is None:
@@ -2264,6 +2427,7 @@ def load_calendar(root):
             event_to_note[m['event_id']] = m['name']
 
     filters = load_calendar_filters(root)
+    dismissed_keys = _extract_dismissed_keys(filters)
     enriched = []
     filtered_count = 0
     for raw_ev in parsed['events']:
@@ -2297,6 +2461,8 @@ def load_calendar(root):
         'events': enriched,
         'days': [days_map[k] for k in sorted(days_map)],
         'filtered_count': filtered_count,
+        'dismissed_count': len(dismissed_keys),
+        'require_meeting_or_reservation': bool(filters.get('require_meeting_or_reservation', True)),
         'error': None,
     }
 
@@ -2310,12 +2476,13 @@ def default_calendar_sync_runner(root, window_days=10):
         f'Use Executor Google Calendar read-only tools to list upcoming events for the next {window_days} days '
         'in America/Detroit timezone. For each event extract video call join URLs (from conferenceData.entryPoints, '
         'hangoutLink, location, or description for Teams/Meet/Zoom/Webex), meeting ID, passcode, dial-in phone+PIN, '
+        'reservation details (flight, hotel, dining, car rental, confirmation number, or fromGmail source), '
         'organizer, and htmlLink. Return ONLY raw JSON with shape '
         '{"synced_at": "<ISO timestamp>", "window_days": '
         f'{window_days}, "events": [{{"event_id": "...", "calendar_id": "primary", "title": "...", '
         '"start": "<ISO>", "end": "<ISO>", "all_day": false, "location": "...", '
         '"video_url": "...", "video_label": "...", "meeting_code": "...", "passcode": "...", '
-        '"dial_in": "...", "html_link": "...", "organizer": "...", '
+        '"dial_in": "...", "reservation_info": "...", "html_link": "...", "organizer": "...", '
         '"attendees": ["..."], "status": "confirmed"}}]}. No prose.'
     )
     settings = '{"permissions":{"allow":["mcp(*)","mcp(executor)","mcp(executor:*)"]}}'
@@ -3525,6 +3692,8 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
         return '<div class="empty-state">No calendar cache found. Click Sync calendar to fetch upcoming meetings.</div>'
     days = cal_data.get('days') or []
     if not days:
+        if cal_data.get('require_meeting_or_reservation', True):
+            return '<div class="empty-state">No upcoming meetings or reservations.</div>'
         return '<div class="empty-state">No upcoming calendar events cached.</div>'
     sliced = days[:max_days] if max_days is not None else days
     parts = []
@@ -3538,6 +3707,10 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
             loc = ev.get('location') or ''
             if loc and not (video_url and loc.lower() in ('microsoft teams meeting', 'google meet', 'zoom meeting')):
                 meta.append(e(loc))
+            if ev.get('reservation_info'):
+                meta.append(
+                    f'<span class="meta-chip" title="Reservation">{icon_svg("ticket", 12)} {e(ev["reservation_info"])}</span>'
+                )
             att_count = ev.get('attendee_count') or 0
             if att_count:
                 meta.append(
@@ -3589,10 +3762,21 @@ def _render_calendar_card_body(cal_data, read_only=False, max_days=None):
                     f'data-attendees="{e(att_json)}" title="Add meeting note" aria-label="Add meeting note">'
                     f'{icon_svg("file-plus", 14)}</button>'
                 )
+            dismiss_key = ev.get('dismiss_key') or _calendar_dismiss_key(ev)
+            if not read_only:
+                actions.append(
+                    f'<button type="button" class="btn btn-icon btn-ghost js-dismiss-calendar-event" '
+                    f'data-dismiss-key="{e(dismiss_key)}" '
+                    f'data-event-id="{e(ev.get("event_id") or "")}" '
+                    f'data-title="{e(ev.get("title") or "")}" '
+                    f'data-start="{e(ev.get("start") or "")}" '
+                    f'title="Dismiss from calendar" aria-label="Dismiss from calendar">'
+                    f'{icon_svg("close", 14)}</button>'
+                )
             actions_html = f'<div class="cal-event-actions">{"".join(actions)}</div>' if actions else ''
 
             rows.append(
-                '<div class="cal-event-row">'
+                f'<div class="cal-event-row" data-dismiss-key="{e(dismiss_key)}">'
                 '<div class="cal-event-info">'
                 f'<span class="cal-time mono">{e(ev.get("time_label") or "")}</span>'
                 '<div class="cal-event-body">'
@@ -3847,12 +4031,13 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
         '</section>'
         '</div>'
         '<div class="today-col">'
-        '<section class="card">'
+        '<section class="card" id="today-calendar-card">'
         '<div class="panel-head">'
-        f'<div class="panel-title-group"><h3>Upcoming Calendar</h3><span class="badge badge-neutral">{len(cal_data["events"])}</span></div>'
+        f'<div class="panel-title-group"><h3>Upcoming Calendar</h3><span id="today-cal-count" class="badge badge-neutral">{len(cal_data["events"])}</span></div>'
         f'<div class="panel-actions"><span class="panel-sub">{cal_synced_sub}</span>{cal_sync_btn}</div>'
         '</div>'
-        f'{_render_calendar_card_body(cal_data, read_only=read_only, max_days=4)}'
+        '<div id="today-calendar-feedback" class="feedback hidden"></div>'
+        f'<div class="cal-card-body">{_render_calendar_card_body(cal_data, read_only=read_only, max_days=4)}</div>'
         '</section>'
         '<section class="card" id="priorities">'
         '<div class="panel-head">'
@@ -3985,14 +4170,21 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
     )
 
     # View 3: Calendar
+    dismissed_n = int(cal_data.get('dismissed_count') or 0)
+    cal_restore_btn = (
+        ''
+        if (read_only or dismissed_n <= 0)
+        else f'<button type="button" class="btn btn-sm btn-ghost js-restore-calendar-events" title="Restore dismissed events">Restore ({dismissed_n})</button>'
+    )
     calendar_view = (
         '<div class="view-pane hidden" data-view="calendar">'
-        '<section class="card">'
+        '<section class="card" id="calendar-view-card">'
         '<div class="panel-head">'
         f'<div class="panel-title-group"><h2>Calendar</h2><span class="badge badge-neutral badge-with-icon" title="1-minute meeting alerts active">{icon_svg("bell", 12)} 1m</span></div>'
-        f'<div class="panel-actions"><span class="panel-sub">{cal_synced_sub}</span>{cal_sync_btn}</div>'
+        f'<div class="panel-actions">{cal_restore_btn}<span class="panel-sub">{cal_synced_sub}</span>{cal_sync_btn}</div>'
         '</div>'
-        f'{_render_calendar_card_body(cal_data, read_only=read_only)}'
+        '<div id="calendar-feedback" class="feedback hidden"></div>'
+        f'<div class="cal-card-body">{_render_calendar_card_body(cal_data, read_only=read_only)}</div>'
         '</section>'
         '</div>'
     )
@@ -4978,6 +5170,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 '/api/commitments/update',
                 '/api/priorities',
                 '/api/calendar/sync',
+                '/api/calendar/dismiss',
+                '/api/calendar/restore',
                 '/api/meetings/save',
                 '/api/meetings/delete',
                 '/api/note/delete',
@@ -5034,6 +5228,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             if path == '/api/calendar/sync':
                 result = sync_calendar(root, self.server.calendar_sync_runner, window_days=10)
+                self._send_json(200, result)
+                return
+
+            if path == '/api/calendar/dismiss':
+                result = dismiss_calendar_event(root, payload)
+                self._send_json(200, result)
+                return
+
+            if path == '/api/calendar/restore':
+                result = restore_calendar_events(root, payload)
                 self._send_json(200, result)
                 return
 
