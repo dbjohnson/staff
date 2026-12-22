@@ -2037,6 +2037,91 @@ class DashboardTestCase(unittest.TestCase):
         status, _, _ = self.request('GET', '/api/ntfy')
         self.assertEqual(status, 403)
 
+    def test_chat_summary_expand_and_reconnect_assets(self):
+        # Bind 'chief' and 'briefings' threads in directory.sqlite3
+        (self.root / '.staff').mkdir(exist_ok=True)
+        with sqlite3.connect(str(self.root / '.staff/directory.sqlite3')) as con:
+            con.execute(
+                'CREATE TABLE IF NOT EXISTS directory (role TEXT PRIMARY KEY, thread TEXT, title TEXT, created TEXT)'
+            )
+            con.execute(
+                'INSERT OR REPLACE INTO directory (role, thread, title, created) VALUES (?, ?, ?, ?)',
+                ('chief', 'thread-chief-1', 'Chief of Staff', '2026-12-22T11:00:00+00:00'),
+            )
+            con.execute(
+                'INSERT OR REPLACE INTO directory (role, thread, title, created) VALUES (?, ?, ?, ?)',
+                ('briefings', 'thread-brief-1', 'Daily Briefings', '2026-12-22T11:45:00+00:00'),
+            )
+            con.commit()
+
+        def fake_t3(argv, cwd, prompt=None, timeout=20):
+            tid = argv[1] if len(argv) > 1 else ''
+            if tid == 'thread-brief-1':
+                return {
+                    'thread': {
+                        'threadId': 'thread-brief-1',
+                        'title': 'Daily Briefings',
+                        'status': 'completed',
+                        'waitingForInput': False,
+                        'updatedAt': '2026-12-22T11:45:00Z',
+                    },
+                    'messages': [
+                        {
+                            'role': 'assistant',
+                            'runId': 'brief-run-20261222',
+                            'timestamp': '2026-12-22T11:45:00Z',
+                            'text': 'Morning briefing ready.',
+                        }
+                    ],
+                }
+            return {
+                'thread': {
+                    'threadId': tid or 'thread-chief-1',
+                    'title': 'Chief of Staff',
+                    'status': 'completed',
+                    'waitingForInput': False,
+                    'updatedAt': '2026-12-22T11:00:00Z',
+                },
+                'messages': [
+                    {'role': 'assistant', 'runId': 'chief-run-1', 'timestamp': '2026-12-22T11:00:00Z', 'text': 'Ready.'}
+                ],
+            }
+
+        self.t3_handler = fake_t3
+        self.t3_calls.clear()
+
+        status, _, body = self.request('GET', '/api/chat/summary')
+        self.assertEqual(status, 200)
+        summary = json.loads(body)
+        self.assertIn('chief', summary['roles'])
+        self.assertIn('briefings', summary['roles'])
+        self.assertEqual(summary['roles']['briefings']['last_assistant_key'], 'run:brief-run-20261222')
+        self.assertEqual(summary['roles']['briefings']['last_assistant_at'], '2026-12-22T11:45:00Z')
+
+        # Second immediate summary call uses cached monitor snapshots (zero extra T3 calls)
+        t3_count_after_first = len(self.t3_calls)
+        status, _, _ = self.request('GET', '/api/chat/summary')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.t3_calls), t3_count_after_first)
+
+        # Home HTML includes expand button; CSS & JS include expand mode, unread dots, and reconnect logic
+        status, _, html_body = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn('id="chat-expand-btn"', html_body)
+
+        status, _, css_body = self.request('GET', '/style.css')
+        self.assertEqual(status, 200)
+        self.assertIn('.cockpit-shell.chat-expanded', css_body)
+        self.assertIn('.chat-tab.has-unread', css_body)
+        self.assertIn('.feedback-warn', css_body)
+
+        status, _, js_body = self.request('GET', '/app.js')
+        self.assertEqual(status, 200)
+        self.assertIn('isTransientNetworkError', js_body)
+        self.assertIn('pollChatSummary', js_body)
+        self.assertIn('setChatExpanded', js_body)
+        self.assertIn("window.addEventListener('online'", js_body)
+
 
 if __name__ == '__main__':
     unittest.main()

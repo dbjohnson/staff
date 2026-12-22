@@ -13,8 +13,12 @@
   function showFeedback(el, message, isError) {
     if (!el) return;
     el.textContent = message;
-    el.classList.remove('hidden', 'feedback-error', 'feedback-ok');
-    el.classList.add(isError ? 'feedback-error' : 'feedback-ok');
+    el.classList.remove('hidden', 'feedback-error', 'feedback-warn', 'feedback-ok');
+    if (isError === 'warn') {
+      el.classList.add('feedback-warn');
+    } else {
+      el.classList.add(isError ? 'feedback-error' : 'feedback-ok');
+    }
   }
 
   function clearFeedback(el) {
@@ -37,7 +41,9 @@
     close: '<path d="M18 6 6 18M6 6l12 12"/>',
     video: '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4V8Z"/>',
     chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-    paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'
+    paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+    expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    collapse: '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>'
   };
 
   function setIconContent(el, name, size) {
@@ -49,8 +55,49 @@
     );
   }
 
-  async function getJson(url) {
-    var resp = await fetch(url, { headers: { 'Accept': 'application/json' } });
+  function isTransientNetworkError(err) {
+    if (!err) return false;
+    if (err.isNetwork) return true;
+    if (err.status === 502 || err.status === 503 || err.status === 504) return true;
+    var msg = String(err.message || err || '').toLowerCase();
+    return (
+      err.name === 'AbortError' ||
+      msg.indexOf('failed to fetch') !== -1 ||
+      msg.indexOf('load failed') !== -1 ||
+      msg.indexOf('networkerror') !== -1 ||
+      msg.indexOf('network request failed') !== -1 ||
+      msg.indexOf('timed out') !== -1 ||
+      msg.indexOf('t3 unavailable') !== -1
+    );
+  }
+
+  async function getJson(url, options) {
+    var opts = options || {};
+    var timeoutMs = opts.timeoutMs || 15000;
+    var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timerId = null;
+    if (controller && timeoutMs > 0) {
+      timerId = setTimeout(function () {
+        controller.abort();
+      }, timeoutMs);
+    }
+    var resp;
+    try {
+      resp = await fetch(url, {
+        headers: { 'Accept': 'application/json' },
+        signal: controller ? controller.signal : undefined
+      });
+    } catch (fetchErr) {
+      var netErr = new Error(
+        (fetchErr && fetchErr.name === 'AbortError')
+          ? 'Request timed out.'
+          : ((fetchErr && fetchErr.message) || 'Network error.')
+      );
+      netErr.isNetwork = true;
+      throw netErr;
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+    }
     var data = {};
     try {
       data = await resp.json();
@@ -58,7 +105,12 @@
       data = { error: 'Unexpected server response.' };
     }
     if (!resp.ok) {
-      throw new Error(data.error || ('Request failed with status ' + resp.status));
+      var httpErr = new Error(data.error || ('Request failed with status ' + resp.status));
+      httpErr.status = resp.status;
+      if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+        httpErr.isNetwork = true;
+      }
+      throw httpErr;
     }
     return data;
   }
@@ -113,6 +165,23 @@
   var lastWorkspaceView = 'today';
   var onChatTabActivated = null;
   var onChatTabDeactivated = null;
+  var onChatExpandChange = null;
+  var chatExpanded = false;
+
+  function setChatExpanded(expanded) {
+    chatExpanded = Boolean(expanded);
+    if (cockpitShell) {
+      cockpitShell.classList.toggle('chat-expanded', chatExpanded);
+    }
+    try {
+      window.sessionStorage.setItem('staff.chatExpanded', chatExpanded ? '1' : '0');
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    if (onChatExpandChange) {
+      onChatExpandChange(chatExpanded);
+    }
+  }
 
   function isNarrowViewport() {
     if (window.matchMedia) {
@@ -158,6 +227,9 @@
 
   railTabs.forEach(function (tab) {
     tab.addEventListener('click', function () {
+      if (chatExpanded && !isNarrowViewport() && tab.dataset.view !== 'chat') {
+        setChatExpanded(false);
+      }
       activateView(tab.dataset.view);
     });
   });
@@ -1863,6 +1935,7 @@
     var chatMessages = document.getElementById('chat-messages');
     var chatFeedback = document.getElementById('chat-feedback');
     var chatRefresh = document.getElementById('chat-refresh-btn');
+    var chatExpandBtn = document.getElementById('chat-expand-btn');
     var chatForm = document.getElementById('chat-form');
     var chatInput = document.getElementById('chat-input');
     var chatSendBtn = document.getElementById('chat-send-btn');
@@ -1876,15 +1949,74 @@
     var uploadingCount = 0;
     var dragDepth = 0;
     var pollTimer = null;
+    var summaryTimer = null;
     var tickTimer = null;
     var requestSeq = 0;
+    var consecutiveChatErrors = 0;
+    var wasDisconnected = false;
     var pendingByRole = {};
     var lastDataByRole = {};
     var lastMsgFingerprint = {};
     var lastAssistantKeyByRole = {};
     var waitingRoles = {};
+    var unreadRoles = {};
+
+    var SEEN_TURNS_STORAGE_KEY = 'staff.seenTurns.v1';
+    var seenTurnsByRole = {};
+    var hadStoredSeenTurns = false;
+    try {
+      var rawSeen = window.localStorage.getItem(SEEN_TURNS_STORAGE_KEY);
+      if (rawSeen) {
+        var parsedSeen = JSON.parse(rawSeen);
+        if (parsedSeen && typeof parsedSeen === 'object') {
+          seenTurnsByRole = parsedSeen;
+          hadStoredSeenTurns = true;
+        }
+      }
+    } catch (_err) {
+      seenTurnsByRole = {};
+    }
+
+    function saveSeenTurns() {
+      try {
+        window.localStorage.setItem(SEEN_TURNS_STORAGE_KEY, JSON.stringify(seenTurnsByRole));
+      } catch (_err) {
+        // Ignore storage errors
+      }
+    }
+
+    function markRoleSeen(role, key) {
+      if (!role) return;
+      if (key) {
+        seenTurnsByRole[role] = key;
+        lastAssistantKeyByRole[role] = key;
+        saveSeenTurns();
+      }
+      if (unreadRoles[role]) {
+        delete unreadRoles[role];
+      }
+      renderTabUnreadDots();
+      syncChatBadgeState();
+    }
+
+    function renderTabUnreadDots() {
+      tabButtons.forEach(function (btn) {
+        var r = btn.dataset.role || '';
+        var isUnread = Boolean(r && unreadRoles[r] && r !== activeRole);
+        btn.classList.toggle('has-unread', isUnread);
+        if (isUnread) {
+          btn.title = (btn.textContent || r) + ' (new message)';
+        } else {
+          btn.removeAttribute('title');
+        }
+      });
+    }
 
     function syncChatBadgeState() {
+      var unreadTabCount = Object.keys(unreadRoles).filter(function (r) {
+        return Boolean(unreadRoles[r]);
+      }).length;
+      badgeState.unread = unreadTabCount;
       badgeState.waiting = Object.keys(waitingRoles).some(function (r) {
         return Boolean(waitingRoles[r]);
       });
@@ -1892,9 +2024,45 @@
     }
 
     function clearUnreadBadge() {
-      if (badgeState.unread !== 0) {
-        badgeState.unread = 0;
-        updateTabBadge();
+      if (activeRole && lastAssistantKeyByRole[activeRole]) {
+        seenTurnsByRole[activeRole] = lastAssistantKeyByRole[activeRole];
+        saveSeenTurns();
+      }
+      if (activeRole && unreadRoles[activeRole]) {
+        delete unreadRoles[activeRole];
+      }
+      renderTabUnreadDots();
+      syncChatBadgeState();
+    }
+
+    function syncExpandButtonUI(expanded) {
+      if (!chatExpandBtn) return;
+      chatExpandBtn.setAttribute('aria-pressed', expanded ? 'true' : 'false');
+      var lbl = expanded ? 'Restore split view' : 'Expand chat';
+      chatExpandBtn.title = lbl;
+      chatExpandBtn.setAttribute('aria-label', lbl);
+      setIconContent(chatExpandBtn, expanded ? 'collapse' : 'expand', 14);
+    }
+
+    onChatExpandChange = function (expanded) {
+      syncExpandButtonUI(expanded);
+      if (expanded && chatInput && !isNarrowViewport()) {
+        chatInput.focus();
+      }
+    };
+
+    if (chatExpandBtn) {
+      chatExpandBtn.addEventListener('click', function () {
+        setChatExpanded(!chatExpanded);
+      });
+      try {
+        if (window.sessionStorage.getItem('staff.chatExpanded') === '1' && !isNarrowViewport()) {
+          setChatExpanded(true);
+        } else {
+          syncExpandButtonUI(false);
+        }
+      } catch (_err) {
+        syncExpandButtonUI(false);
       }
     }
 
@@ -2380,6 +2548,11 @@
         var data = await getJson('/api/chat/' + encodeURIComponent(role) + '?messages=25&active=' + activeFlag);
         if (seq !== requestSeq || role !== activeRole) return;
 
+        var recoveredFromDisconnect = wasDisconnected || consecutiveChatErrors > 0;
+        consecutiveChatErrors = 0;
+        wasDisconnected = false;
+        clearFeedback(chatFeedback);
+
         var prevData = lastDataByRole[role] || null;
         var prevRunningSince = (prevData && prevData._runningSince) || null;
         var running = isRunningStatus(data);
@@ -2433,16 +2606,28 @@
         var currentAsstKey = lastAssistantTurnKey(nextMsgs);
         if (!keepScroll) {
           lastAssistantKeyByRole[role] = currentAsstKey;
+          if (currentAsstKey && (!document.hidden && (!isNarrowViewport() || currentView === 'chat'))) {
+            seenTurnsByRole[role] = currentAsstKey;
+            saveSeenTurns();
+            delete unreadRoles[role];
+          }
         } else if (!running || data.waitingForInput) {
-          var hasPrevKey = Object.prototype.hasOwnProperty.call(lastAssistantKeyByRole, role);
-          var prevAsstKey = lastAssistantKeyByRole[role];
-          if (hasPrevKey && currentAsstKey && currentAsstKey !== prevAsstKey) {
+          var prevSeenKey = seenTurnsByRole[role] || lastAssistantKeyByRole[role] || '';
+          if (currentAsstKey && prevSeenKey && currentAsstKey !== prevSeenKey) {
             if (document.hidden || !document.hasFocus() || (isNarrowViewport() && currentView !== 'chat')) {
-              badgeState.unread += 1;
+              unreadRoles[role] = true;
+            } else {
+              seenTurnsByRole[role] = currentAsstKey;
+              saveSeenTurns();
+              delete unreadRoles[role];
             }
+          } else if (currentAsstKey && !seenTurnsByRole[role]) {
+            seenTurnsByRole[role] = currentAsstKey;
+            saveSeenTurns();
           }
           lastAssistantKeyByRole[role] = currentAsstKey;
         }
+        renderTabUnreadDots();
         syncChatBadgeState();
 
         var lastMsg = nextMsgs.length ? nextMsgs[nextMsgs.length - 1] : null;
@@ -2463,16 +2648,117 @@
           });
         }
 
+        if (recoveredFromDisconnect) {
+          pollChatSummary();
+        }
+
         if (running || pending) {
           schedulePoll(role, 1500);
         } else {
           schedulePoll(role, 8000);
         }
       } catch (err) {
-        if (seq !== requestSeq) return;
-        showFeedback(chatFeedback, err.message, true);
-        setChatStatusBadge('unavailable', 'error');
-        schedulePoll(role, 10000);
+        if (seq !== requestSeq || role !== activeRole) return;
+        consecutiveChatErrors += 1;
+        var transient = isTransientNetworkError(err);
+        if (transient) {
+          wasDisconnected = true;
+          setChatStatusBadge('reconnecting', 'waiting');
+          if (consecutiveChatErrors >= 2) {
+            showFeedback(chatFeedback, 'Connection paused. Reconnecting automatically...', 'warn');
+          }
+          var retryDelay = Math.min(15000, 1500 * Math.pow(2, Math.min(consecutiveChatErrors - 1, 3)));
+          schedulePoll(role, retryDelay);
+        } else {
+          showFeedback(chatFeedback, err.message, true);
+          setChatStatusBadge('unavailable', 'error');
+          schedulePoll(role, 10000);
+        }
+      }
+    }
+
+    function stopSummaryPolling() {
+      if (summaryTimer !== null) {
+        clearTimeout(summaryTimer);
+        summaryTimer = null;
+      }
+    }
+
+    function scheduleSummaryPoll(delayMs) {
+      stopSummaryPolling();
+      var eff = document.hidden ? Math.max(delayMs, 45000) : delayMs;
+      summaryTimer = setTimeout(function () {
+        pollChatSummary();
+      }, eff);
+    }
+
+    function isRecentIsoTimestamp(isoStr, maxAgeMs) {
+      if (!isoStr) return false;
+      var parsed = Date.parse(isoStr);
+      if (!isFinite(parsed)) return false;
+      var age = Date.now() - parsed;
+      return age >= 0 && age <= maxAgeMs;
+    }
+
+    async function pollChatSummary() {
+      stopSummaryPolling();
+      try {
+        var summary = await getJson('/api/chat/summary', { timeoutMs: 15000 });
+        var rolesMap = (summary && summary.roles) || {};
+        var changedSeen = false;
+        Object.keys(rolesMap).forEach(function (r) {
+          var info = rolesMap[r] || {};
+          var key = String(info.last_assistant_key || '');
+          var title = info.title || r;
+          waitingRoles[r] = info.waitingForInput ? title : '';
+          if (key) {
+            lastAssistantKeyByRole[r] = key;
+          }
+          if (r === activeRole) {
+            if (key && isChatActivelyViewed()) {
+              if (seenTurnsByRole[r] !== key) {
+                seenTurnsByRole[r] = key;
+                changedSeen = true;
+              }
+              delete unreadRoles[r];
+            }
+            return;
+          }
+          if (!key || info.running) return;
+          var stored = seenTurnsByRole[r];
+          if (stored) {
+            if (stored !== key) {
+              unreadRoles[r] = true;
+            } else {
+              delete unreadRoles[r];
+            }
+          } else if (!hadStoredSeenTurns) {
+            // On first-ever seed: surface a recent Daily Briefing (last 18h) as unread,
+            // and seed older dormant specialist threads so stale history does not false-alert.
+            if (r === 'briefings' && isRecentIsoTimestamp(info.last_assistant_at, 18 * 60 * 60 * 1000)) {
+              unreadRoles[r] = true;
+            } else {
+              seenTurnsByRole[r] = key;
+              changedSeen = true;
+            }
+          } else {
+            // New role with a reply that was never seen before
+            unreadRoles[r] = true;
+          }
+        });
+        if (!hadStoredSeenTurns) {
+          hadStoredSeenTurns = true;
+          changedSeen = true;
+        }
+        if (changedSeen) {
+          saveSeenTurns();
+        }
+        updateWaitingThreadsBanner();
+        renderTabUnreadDots();
+        syncChatBadgeState();
+        scheduleSummaryPoll(25000);
+      } catch (_err) {
+        scheduleSummaryPoll(30000);
       }
     }
 
@@ -2516,6 +2802,18 @@
       }
     };
 
+    function handleWakeOrReconnect() {
+      if (document.hidden) return;
+      consecutiveChatErrors = 0;
+      if (!isNarrowViewport() || currentView === 'chat') {
+        clearUnreadBadge();
+      }
+      if (activeRole) {
+        loadChat(activeRole, true);
+      }
+      pollChatSummary();
+    }
+
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) {
         if (activeRole) {
@@ -2523,21 +2821,11 @@
         }
         return;
       }
-      if (!isNarrowViewport() || currentView === 'chat') {
-        clearUnreadBadge();
-      }
-      if (activeRole) {
-        loadChat(activeRole, true);
-      }
+      handleWakeOrReconnect();
     });
-    window.addEventListener('focus', function () {
-      if (!isNarrowViewport() || currentView === 'chat') {
-        clearUnreadBadge();
-      }
-      if (activeRole) {
-        loadChat(activeRole, true);
-      }
-    });
+    window.addEventListener('focus', handleWakeOrReconnect);
+    window.addEventListener('online', handleWakeOrReconnect);
+    window.addEventListener('pageshow', handleWakeOrReconnect);
     window.addEventListener('blur', function () {
       if (activeRole) {
         reportChatInactive(activeRole);
@@ -2555,8 +2843,8 @@
       btn.addEventListener('click', function () {
         var role = btn.dataset.role || '';
         if (!role) return;
-        clearUnreadBadge();
         activeRole = role;
+        markRoleSeen(role, lastAssistantKeyByRole[role] || '');
         tabButtons.forEach(function (b) {
           b.classList.toggle('active', b === btn);
         });
@@ -2569,8 +2857,10 @@
 
     if (chatRefresh) {
       chatRefresh.addEventListener('click', function () {
+        consecutiveChatErrors = 0;
         clearUnreadBadge();
         loadChat(activeRole, false);
+        pollChatSummary();
       });
     }
 
@@ -2727,6 +3017,7 @@
 
     if (activeRole) {
       loadChat(activeRole, false);
+      pollChatSummary();
     }
   }
 })();

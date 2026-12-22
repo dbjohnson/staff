@@ -306,6 +306,8 @@ ICONS = {
     'users-sm': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>',
     'phone': '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92Z"/>',
     'key': '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6M15.5 7.5 19 11"/>',
+    'expand': '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    'collapse': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
 }
 
 
@@ -667,7 +669,7 @@ def send_ntfy_test(root, payload, sender, default_dashboard_url=''):
     return {'ok': True, 'message': f'Test notification sent to {topic}.'}
 
 
-def _assistant_turn_key_py(messages):
+def _assistant_turn_meta_py(messages):
     asst_count = 0
     last_asst = None
     for m in messages or ():
@@ -675,15 +677,77 @@ def _assistant_turn_key_py(messages):
             asst_count += 1
             last_asst = m
     if last_asst is None:
-        return '', ''
+        return '', '', ''
     text = str(last_asst.get('text') or '')
+    ts = str(last_asst.get('timestamp_iso') or last_asst.get('timestamp') or '')
     run_id = last_asst.get('runId')
     if run_id is not None and str(run_id) != '':
-        return f'run:{run_id}', text
-    ts = last_asst.get('timestamp')
+        return f'run:{run_id}', text, ts
     if ts:
-        return f'ts:{ts}:{text[:64]}', text
-    return f'idx:{asst_count}:{text[:80]}', text
+        return f'ts:{ts}:{text[:64]}', text, ts
+    return f'idx:{asst_count}:{text[:80]}', text, ts
+
+
+def _assistant_turn_key_py(messages):
+    key, text, _ts = _assistant_turn_meta_py(messages)
+    return key, text
+
+
+def _build_role_snapshot(role, data):
+    status_low = str(data.get('status') or '').lower()
+    running = bool(
+        data.get('activeRunId')
+        or status_low in ('running', 'queued', 'in_progress', 'streaming')
+    )
+    waiting = bool(data.get('waitingForInput', False))
+    cur_key, _cur_text, cur_ts = _assistant_turn_meta_py(data.get('messages') or ())
+    return {
+        'role': role,
+        'title': data.get('title') or role,
+        'status': data.get('status') or 'unknown',
+        'running': running,
+        'waitingForInput': waiting,
+        'last_assistant_key': cur_key,
+        'last_assistant_at': cur_ts or str(data.get('updatedAt') or ''),
+        'updated_monotonic': time.monotonic(),
+    }
+
+
+def fetch_chat_summary(root, t3_runner, monitor=None, cache_ttl=25.0):
+    """Return lightweight unread/activity summaries for all bound staff threads."""
+    directory = load_directory_and_jobs(root)
+    bound_rows = [row for row in (directory.get('directory') or ()) if row.get('thread')]
+    bound_rows.sort(key=lambda r: (0 if r.get('role') == 'chief' else (1 if r.get('role') == 'briefings' else 2), r.get('role') or ''))
+    now_mono = time.monotonic()
+    roles_out = {}
+    for row in bound_rows:
+        role = row.get('role') or ''
+        if not role:
+            continue
+        snap = monitor.get_role_snapshot(role) if monitor is not None else None
+        if snap is not None and (now_mono - float(snap.get('updated_monotonic', 0.0))) <= float(cache_ttl):
+            roles_out[role] = {k: v for k, v in snap.items() if k != 'updated_monotonic'}
+            continue
+        try:
+            data = fetch_chat_thread(root, role, 5, t3_runner, allow_dirs=None)
+            built = _build_role_snapshot(role, data)
+            if monitor is not None:
+                monitor.record_thread_snapshot(role, data)
+            roles_out[role] = {k: v for k, v in built.items() if k != 'updated_monotonic'}
+        except (NotFoundError, T3UnavailableError, UnsafePathError, ValueError):
+            if snap is not None:
+                roles_out[role] = {k: v for k, v in snap.items() if k != 'updated_monotonic'}
+            else:
+                roles_out[role] = {
+                    'role': role,
+                    'title': row.get('title') or role,
+                    'status': 'unavailable',
+                    'running': False,
+                    'waitingForInput': False,
+                    'last_assistant_key': '',
+                    'last_assistant_at': '',
+                }
+    return {'roles': roles_out}
 
 
 class NtfyMonitor:
@@ -699,8 +763,21 @@ class NtfyMonitor:
         self._last_waiting = {}
         self._presence_lock = threading.Lock()
         self._active_chat_until = {}
+        self._role_snapshots = {}
         self._stop_event = threading.Event()
         self._thread = None
+
+    def record_thread_snapshot(self, role, data):
+        if not role or not isinstance(data, dict):
+            return
+        snap = _build_role_snapshot(role, data)
+        with self._presence_lock:
+            self._role_snapshots[role] = snap
+
+    def get_role_snapshot(self, role):
+        with self._presence_lock:
+            snap = self._role_snapshots.get(role)
+            return dict(snap) if snap is not None else None
 
     def mark_chat_active(self, role, is_active, ttl_seconds=12.0):
         if not role:
@@ -788,6 +865,7 @@ class NtfyMonitor:
                     data = fetch_chat_thread(self.root, role, 10, self.t3_runner, allow_dirs=None)
                 except (NotFoundError, T3UnavailableError, UnsafePathError, ValueError):
                     continue
+                self.record_thread_snapshot(role, data)
                 status_low = str(data.get('status') or '').lower()
                 running = bool(
                     data.get('activeRunId')
@@ -2861,6 +2939,7 @@ def fetch_chat_thread(root, role, limit, t3_runner, allow_dirs=None):
         ts = msg.get('timestamp') or msg.get('createdAt') or msg.get('created')
         if ts is not None:
             entry['timestamp'] = format_timestamp(ts)
+            entry['timestamp_iso'] = str(ts)
         messages.append(entry)
     return {
         'role': bound['role'],
@@ -2871,6 +2950,7 @@ def fetch_chat_thread(root, role, limit, t3_runner, allow_dirs=None):
         'model': info.get('model'),
         'waitingForInput': bool(info.get('waitingForInput', False)),
         'activeRunId': info.get('activeRunId'),
+        'updatedAt': info.get('updatedAt') or '',
         'messages': messages,
     }
 
@@ -3595,7 +3675,10 @@ def render_chat_pane(directory_rows, read_only=False):
         '<div class="chat-pane-head">'
         '<div class="chat-pane-top">'
         f'<h2 class="title-with-icon">{icon_svg("chat", 16)}<span>Staff chat</span></h2>'
+        '<div class="chat-head-actions">'
+        f'<button type="button" id="chat-expand-btn" class="btn btn-icon" title="Expand chat" aria-label="Expand chat" aria-pressed="false">{icon_svg("expand", 14)}</button>'
         f'<button type="button" id="chat-refresh-btn" class="btn btn-icon" title="Refresh chat" aria-label="Refresh chat">{icon_svg("refresh", 14)}</button>'
+        '</div>'
         '</div>'
         f'<div class="chat-tabs" role="tablist">{"".join(tabs)}</div>'
         '<div id="chat-feedback" class="feedback hidden"></div>'
@@ -4764,6 +4847,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {'error': 'Could not read uploaded image.'}, head_only=head_only)
             return
 
+        if path == '/api/chat/summary':
+            try:
+                summary = fetch_chat_summary(
+                    root,
+                    self.server.t3_runner,
+                    monitor=self.server.ntfy_monitor,
+                )
+                self._send_json(200, summary, head_only=head_only)
+            except UnsafePathError as exc:
+                self._send_json(403, {'error': str(exc)}, head_only=head_only)
+            except OSError:
+                self._send_json(500, {'error': 'Could not read staff directory.'}, head_only=head_only)
+            return
+
         if path.startswith('/api/chat/'):
             raw_role = path[len('/api/chat/'):]
             try:
@@ -4786,6 +4883,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     except ValueError:
                         raise ValueError('messages query parameter must be an integer.')
                 data = fetch_chat_thread(root, role, limit, self.server.t3_runner, allow_dirs=allow_dirs)
+                if not head_only:
+                    self.server.ntfy_monitor.record_thread_snapshot(role, data)
                 self._send_json(200, data, head_only=head_only)
             except ValueError as exc:
                 self._send_json(400, {'error': str(exc)}, head_only=head_only)
