@@ -3657,7 +3657,7 @@ def render_chat_pane(directory_rows, read_only=False):
             '<div class="chat-composer-tools">'
             f'<button type="button" id="chat-attach-btn" class="btn btn-icon" title="Attach screenshot" aria-label="Attach screenshot">{icon_svg("image", 15)}</button>'
             '</div>'
-            f'<button type="submit" id="chat-send-btn" class="btn btn-primary btn-icon" title="Send (Cmd/Ctrl+Enter)" aria-label="Send">{icon_svg("send", 15)}</button>'
+            f'<button type="submit" id="chat-send-btn" class="btn btn-primary btn-icon" title="Send (Enter; Shift+Enter for newline)" aria-label="Send">{icon_svg("send", 15)}</button>'
             '</div>'
             '</form>'
             '</div>'

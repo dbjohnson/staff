@@ -2940,7 +2940,7 @@
       });
 
       chatInput.addEventListener('keydown', function (ev) {
-        if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
           ev.preventDefault();
           chatForm.requestSubmit();
         }

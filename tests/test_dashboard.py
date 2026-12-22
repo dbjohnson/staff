@@ -2121,6 +2121,7 @@ class DashboardTestCase(unittest.TestCase):
         self.assertIn('pollChatSummary', js_body)
         self.assertIn('setChatExpanded', js_body)
         self.assertIn("window.addEventListener('online'", js_body)
+        self.assertIn("ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing", js_body)
 
 
 if __name__ == '__main__':
