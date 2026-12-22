@@ -309,7 +309,6 @@ ICONS = {
     'expand': '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
     'collapse': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
     'ticket': '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2m0 10v2m0-8v2"/>',
-    'snowflake': '<path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93 4.93 19.07"/><path d="m9 4 3 3 3-3M9 20l3-3 3 3M4 9l3 3-3 3M20 9l-3 3 3 3"/>',
 }
 
 
@@ -349,8 +348,6 @@ def _load_web_asset(filename):
 
 STYLESHEET = _load_web_asset('style.css')
 APP_JS = _load_web_asset('app.js')
-HOLIDAY_CSS = _load_web_asset('holiday.css')
-HOLIDAY_JS = _load_web_asset('holiday.js')
 
 
 class UnsafePathError(Exception):
@@ -3909,7 +3906,6 @@ def render_home(root, now=None, read_only=False, csrf_token='', allow_dirs=None)
             f'<button type="button" id="rail-new-meeting" class="btn btn-icon rail-icon-btn" title="New meeting note" aria-label="New meeting note">{icon_svg("file-plus", 16)}</button>'
             f'<button type="button" class="btn btn-icon rail-icon-btn js-sync-calendar" title="Sync calendar" aria-label="Sync calendar">{icon_svg("refresh", 16)}</button>'
             f'<button type="button" id="rail-ntfy-btn" class="{ntfy_cls}" title="Push notifications (ntfy.sh)" aria-label="Push notifications">{icon_svg("bell", 16)}</button>'
-            f'<a href="/holiday" class="btn btn-icon rail-icon-btn" title="North Pole Labs (Holiday Workshop)" aria-label="North Pole Labs Holiday Workshop">{icon_svg("snowflake", 16)}</a>'
             '</div>'
         )
     left_rail = (
@@ -4596,251 +4592,6 @@ def render_job_page(root, ticket, now=None, read_only=False, csrf_token='', allo
     )
 
 
-def render_holiday_page():
-    """Render the Staff team's collaborative Christmas Break Winter Workshop."""
-    unwind_items = [
-        ('cocoa', 'Pour a mug of hot cocoa and let marshmallows win the ratio battle.'),
-        ('socks', 'Wear the warmest, least respectable socks in the drawer all afternoon.'),
-        ('movie', 'Watch a holiday movie you can already quote from memory.'),
-        ('day', 'Lose track of what day of the week it is until at least Tuesday.'),
-        ('nap', 'Take a blanket nap with zero alarms and zero apologies.'),
-        ('cookie', 'Sample one cookie strictly for quality assurance, then sample two more to confirm.'),
-    ]
-    unwind_html = ''.join(
-        f'<li><label class="unwind-item">'
-        f'<input type="checkbox" class="js-unwind-check" data-item="{e(uid)}">'
-        f'<span>{e(txt)}</span></label></li>'
-        for uid, txt in unwind_items
-    )
-
-    chime_notes = ('C5', 'D5', 'E5', 'F5', 'G5', 'A5', 'B5', 'C6')
-    chime_keys_html = ''.join(
-        f'<button type="button" class="chime-key" data-note="{n}">{n}</button>'
-        for n in chime_notes
-    )
-
-    team_cards = [
-        (
-            'Engineering Director',
-            'Sleigh Run Physics & Power-Ups',
-            'Wishing Bryan and the whole team a cozy, bug-free holiday break from Engineering Director.',
-            'Designed the 2x to 5x chimney streak lights, wind-draft swooping, church-bell bounces, Cocoa Turbo, Rudolph Beam, and Jingle Magnet.',
-            False,
-        ),
-        (
-            'Research Director',
-            'Nakaya Snowflake Lab',
-            'Warm holidays from the Research Director, and enjoy the snowglobe lab.',
-            'Grounded the crystal studio in the 5 Nakaya (1954) and Libbrecht (2005) snow-crystal regimes and winter ice physics.',
-            False,
-        ),
-        (
-            'Business Development',
-            'North Pole Tagline & KPIs',
-            'Wishing you a restful break from Business Development, where sleigh-ride demand needs no pilot test and cookies are the only conversion metric.',
-            'Crafted the launch tagline, 5 gift-drop combo callouts, and live Cookies Per Rooftop, Reindeer Hay Burn Rate, and Naughty-to-Nice KPIs.',
-            False,
-        ),
-        (
-            'Personal Operations',
-            'Christmas Break Unwind Checklist',
-            'Personal Operations confirms your holiday calendar has zero open commitments and no confirmed due dates until January.',
-            'Curated the 6-item interactive Unwind Checklist with zero work obligations.',
-            False,
-        ),
-        (
-            'AI Infrastructure',
-            'Music Box & Frame Guardrails',
-            'AI Infrastructure wishes Bryan and the team a joyful holiday break with steady frames and zero dropped notes.',
-            'Authored the Web Audio C-major Jingle Bells and Silent Night note tables, strict CSP compliance, visibility pausing, and pooled particle guardrails.',
-            False,
-        ),
-        (
-            'Chief of Staff',
-            'Assembly & Snowglobe Direction',
-            'Merry Christmas, Bryan! Everything on the dashboard can wait until January. Enjoy the break with your family.',
-            'Brought all five directors together, built the interactive Michigan cabin snowglobe, and wired everything cleanly on omax.',
-            True,
-        ),
-    ]
-    team_cards_html = ''.join(
-        f'<article class="staff-note-card{" is-chief" if is_chief else ""}">'
-        f'<div class="staff-role-title"><span>{e(role)}</span><span class="staff-contrib-tag">{e(tag)}</span></div>'
-        f'<p class="staff-quote">"{e(quote)}"</p>'
-        f'<p class="staff-contrib-detail">{e(detail)}</p>'
-        '</article>'
-        for role, tag, quote, detail, is_chief in team_cards
-    )
-
-    return (
-        '<!doctype html>\n'
-        '<html lang="en">\n'
-        '<head>\n'
-        '  <meta charset="utf-8">\n'
-        '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        '  <title>North Pole Labs · Holiday Workshop</title>\n'
-        '  <meta name="theme-color" content="#06101f">\n'
-        '  <link rel="icon" type="image/svg+xml" href="/favicon.svg">\n'
-        '  <link rel="stylesheet" href="/holiday.css">\n'
-        '</head>\n'
-        '<body>\n'
-        '<div class="holiday-shell">\n'
-        '  <header class="holiday-header">\n'
-        '    <div class="holiday-brand">\n'
-        f'      <span class="brand-crest" aria-hidden="true">{icon_svg("snowflake", 20)}</span>\n'
-        '      <div class="brand-copy">\n'
-        '        <h1>North Pole Labs <span class="brand-pill">Holiday 2026</span></h1>\n'
-        '        <p class="brand-tagline">Shake the snow, steer the sleigh, drop joy by midnight.</p>\n'
-        '      </div>\n'
-        '    </div>\n'
-        '    <nav class="mode-tabs" role="tablist" aria-label="Holiday workshop modes">\n'
-        '      <button type="button" class="mode-btn active js-mode-btn" data-mode="globe" role="tab" aria-selected="true">Snowglobe</button>\n'
-        '      <button type="button" class="mode-btn js-mode-btn" data-mode="sleigh" role="tab" aria-selected="false">Sleigh Run</button>\n'
-        '      <button type="button" class="mode-btn js-mode-btn" data-mode="lab" role="tab" aria-selected="false">Snowflake Lab</button>\n'
-        '      <button type="button" class="mode-btn js-mode-btn" data-mode="team" role="tab" aria-selected="false">Team Card</button>\n'
-        '    </nav>\n'
-        '    <div class="header-controls">\n'
-        '      <button type="button" id="music-toggle-btn" class="btn btn-aurora" aria-pressed="false">Music Box: Off</button>\n'
-        '      <select id="music-tune-select" class="select-pill" aria-label="Music box melody">\n'
-        '        <option value="jingle">Jingle Bells</option>\n'
-        '        <option value="silent">Silent Night</option>\n'
-        '        <option value="chimes">Winter Chimes</option>\n'
-        '      </select>\n'
-        '      <a href="/" class="btn">Back to Staff</a>\n'
-        '    </div>\n'
-        '  </header>\n'
-        '  <main class="holiday-main">\n'
-        '    <section class="stage-card">\n'
-        '      <div class="stage-wrap" id="stage-wrap">\n'
-        '        <canvas id="holiday-canvas" aria-label="Interactive holiday canvas"></canvas>\n'
-        '        <div class="stage-hud hidden" id="stage-hud"></div>\n'
-        '        <div class="stage-overlay hidden" id="sleigh-overlay">\n'
-        '          <div class="overlay-box">\n'
-        '            <h2 id="overlay-title">Sleigh Run: Midnight Delivery</h2>\n'
-        '            <p id="overlay-body">Steer with Up/Down and press Space or tap to drop gifts down glowing chimneys.</p>\n'
-        '            <div class="overlay-actions">\n'
-        '              <button type="button" id="overlay-start-btn" class="btn btn-gold">Launch Sleigh</button>\n'
-        '            </div>\n'
-        '          </div>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '      <div id="team-card-view" class="team-card-grid hidden">\n'
-        f'        {team_cards_html}\n'
-        '      </div>\n'
-        '      <div class="stage-toolbar" id="toolbar-globe">\n'
-        '        <div class="toolbar-group">\n'
-        '          <button type="button" id="globe-shake-btn" class="btn btn-gold">Shake Snowglobe</button>\n'
-        '          <span class="toolbar-hint">Click for fairy sparks or drag inside the glass to stir a snow vortex.</span>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '      <div class="stage-toolbar hidden" id="toolbar-sleigh">\n'
-        '        <div class="toolbar-group">\n'
-        '          <button type="button" id="sleigh-drop-btn" class="btn btn-gold">Drop Gift (Space)</button>\n'
-        '          <button type="button" id="sleigh-restart-btn" class="btn">Restart Run</button>\n'
-        '          <span class="toolbar-hint">Up/Down or W/S to steer · Space or click to drop gifts</span>\n'
-        '        </div>\n'
-        '        <div class="mobile-sleigh-controls" id="mobile-sleigh-controls">\n'
-        '          <button type="button" id="m-sleigh-up" class="btn">Climb</button>\n'
-        '          <button type="button" id="m-sleigh-down" class="btn">Dive</button>\n'
-        '          <button type="button" id="m-sleigh-drop" class="btn btn-gold">Drop Gift</button>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '      <div class="stage-toolbar hidden" id="toolbar-lab">\n'
-        '        <div class="toolbar-group">\n'
-        '          <button type="button" id="lab-seed-btn" class="btn">New Crystal Seed</button>\n'
-        '          <button type="button" id="lab-release-btn" class="btn btn-gold">Release to Snowglobe</button>\n'
-        '          <button type="button" id="lab-save-btn" class="btn btn-aurora">Save PNG Card</button>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '      <div class="chime-bar" aria-label="Playable snow-bell chimes">\n'
-        '        <span class="chime-label">Celesta Chimes</span>\n'
-        f'        {chime_keys_html}\n'
-        '      </div>\n'
-        '    </section>\n'
-        '    <aside class="side-card">\n'
-        '      <div id="side-globe">\n'
-        '        <div class="side-section">\n'
-        '          <h3>Cabin Atmosphere</h3>\n'
-        '          <div class="slider-row">\n'
-        '            <div class="slider-head"><span>Winter Wind</span><span id="globe-wind-val" class="tabular">25%</span></div>\n'
-        '            <input type="range" id="globe-wind" min="-100" max="100" value="25">\n'
-        '          </div>\n'
-        '          <div class="slider-row">\n'
-        '            <div class="slider-head"><span>Aurora Borealis</span><span id="globe-aurora-val" class="tabular">78%</span></div>\n'
-        '            <input type="range" id="globe-aurora" min="0" max="100" value="78">\n'
-        '          </div>\n'
-        '          <div class="slider-row">\n'
-        '            <div class="slider-head"><span>Fireplace Glow</span><span id="globe-fire-val" class="tabular">85%</span></div>\n'
-        '            <input type="range" id="globe-fire" min="10" max="100" value="85">\n'
-        '          </div>\n'
-        '        </div>\n'
-        '        <div class="side-section">\n'
-        '          <h3>Christmas Break Unwind Checklist</h3>\n'
-        '          <p class="side-sub">Curated by Personal Operations. Zero work commitments allowed.</p>\n'
-        f'          <ul class="unwind-list">{unwind_html}</ul>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '      <div id="side-sleigh" class="hidden">\n'
-        '        <div class="side-section">\n'
-        '          <h3>North Pole Holiday KPIs</h3>\n'
-        '          <p class="side-sub">Live metrics from Business Development. High score: <strong id="kpi-best" class="tabular">0</strong></p>\n'
-        '          <div class="kpi-grid">\n'
-        '            <div class="kpi-tile"><span class="kpi-val tabular" id="kpi-cpr">2.4 / roof</span><span class="kpi-lbl">Cookies Per Rooftop (CPR)</span></div>\n'
-        '            <div class="kpi-tile"><span class="kpi-val tabular" id="kpi-hay">1.8 carrots/mi</span><span class="kpi-lbl">Reindeer Hay Burn Rate</span></div>\n'
-        '            <div class="kpi-tile"><span class="kpi-val tabular" id="kpi-conv">+900%</span><span class="kpi-lbl">Naughty-to-Nice (Dec 23)</span></div>\n'
-        '          </div>\n'
-        '        </div>\n'
-        '        <div class="side-section">\n'
-        '          <h3>Engineering Power-Ups &amp; Tricks</h3>\n'
-        '          <ul class="fact-list">\n'
-        '            <li><strong>C · Cocoa Turbo (5s).</strong> Speed burst and clears snow squalls.</li>\n'
-        '            <li><strong>R · Rudolph Beam (8s).</strong> Projects the golden chimney drop arc.</li>\n'
-        '            <li><strong>M · Jingle Magnet (6s).</strong> Pulls falling gifts cleanly into chimneys.</li>\n'
-        '            <li><strong>Bell Bounce &amp; Wind Drafts.</strong> Skim golden bells to nudge gifts onto targets, or swoop low through teal wind ribbons for bonus points.</li>\n'
-        '          </ul>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '      <div id="side-lab" class="hidden">\n'
-        '        <div class="side-section">\n'
-        '          <h3>Nakaya Crystal Chamber</h3>\n'
-        '          <div class="regime-badge">\n'
-        '            <div class="regime-name" id="lab-regime-name">Stellar Dendrites</div>\n'
-        '            <div class="regime-desc" id="lab-regime-desc">Lacy six-armed branching stars.</div>\n'
-        '          </div>\n'
-        '          <div class="slider-row">\n'
-        '            <div class="slider-head"><span>Cloud Temperature</span><span id="lab-temp-val" class="tabular">-15 °C</span></div>\n'
-        '            <input type="range" id="lab-temp" min="-22" max="-1" value="-15">\n'
-        '          </div>\n'
-        '          <div class="slider-row">\n'
-        '            <div class="slider-head"><span>Supersaturation</span><span id="lab-sat-val" class="tabular">88%</span></div>\n'
-        '            <input type="range" id="lab-sat" min="15" max="100" value="88">\n'
-        '          </div>\n'
-        '          <div class="toolbar-group">\n'
-        '            <button type="button" class="btn js-nakaya-preset" data-regime="thin-plates">Thin Plates</button>\n'
-        '            <button type="button" class="btn js-nakaya-preset" data-regime="needles">Needles</button>\n'
-        '            <button type="button" class="btn js-nakaya-preset" data-regime="hollow-columns">Columns</button>\n'
-        '            <button type="button" class="btn js-nakaya-preset" data-regime="sector-plates">Sector Plates</button>\n'
-        '            <button type="button" class="btn js-nakaya-preset" data-regime="stellar-dendrites">Dendrites</button>\n'
-        '          </div>\n'
-        '        </div>\n'
-        '        <div class="side-section">\n'
-        '          <h3>Snow Science (Research Director)</h3>\n'
-        '          <ul class="fact-list">\n'
-        '            <li>Pure cloud droplets stay liquid to -38 °C until dust or bacteria nucleate ice.</li>\n'
-        '            <li>Fresh snow is about 90 percent air, which absorbs sound and insulates soil.</li>\n'
-        '            <li>Ice crystals are clear, and snow looks white because facets scatter all visible light.</li>\n'
-        '          </ul>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '    </aside>\n'
-        '  </main>\n'
-        '</div>\n'
-        '<script src="/holiday.js" defer></script>\n'
-        '</body>\n'
-        '</html>\n'
-    )
-
-
 def render_error_page(status, title, message, now_detroit, read_only=False):
     body = (
         '<div class="breadcrumb"><a href="/">&larr; Back to dashboard</a></div>'
@@ -5051,22 +4802,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == '/app.js':
             self._send_bytes(
                 200, 'application/javascript; charset=utf-8', APP_JS.encode('utf-8'), head_only=head_only
-            )
-            return
-
-        if path == '/holiday':
-            self._send_html(200, render_holiday_page(), head_only=head_only)
-            return
-
-        if path == '/holiday.css':
-            self._send_bytes(
-                200, 'text/css; charset=utf-8', HOLIDAY_CSS.encode('utf-8'), head_only=head_only
-            )
-            return
-
-        if path == '/holiday.js':
-            self._send_bytes(
-                200, 'application/javascript; charset=utf-8', HOLIDAY_JS.encode('utf-8'), head_only=head_only
             )
             return
 
