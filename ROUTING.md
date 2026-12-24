@@ -4,7 +4,7 @@ Run from the current staff checkout on omax. Read AGENTS.md first. The chief han
 
 | Key | Conversation | Scope |
 | --- | --- | --- |
-| chief | ⭐ Chief of Staff | Review, dispatch and reconcile |
+| chief | ⭐ Elin (Chief of Staff) | Review, dispatch and reconcile |
 | engineering | Engineering Director | Technical investigations |
 | research | Research Director | Evidence and competing explanations |
 | business | Business Development | Demand and pilot design |

@@ -3110,7 +3110,7 @@ def fetch_chat_thread(root, role, limit, t3_runner, allow_dirs=None):
         messages.append(entry)
     return {
         'role': bound['role'],
-        'title': info.get('title') or bound['title'],
+        'title': bound['title'] or info.get('title') or bound['role'],
         'threadId': info.get('threadId') or tid,
         'status': info.get('status') or 'unknown',
         'providerInstanceId': info.get('providerInstanceId'),

@@ -21,7 +21,7 @@ ROLES = {
     'business': ('Business Development', 'roles/business-development.md'),
     'research': ('Research Director', 'roles/research.md'),
     'engineering': ('Engineering Director', 'roles/engineering.md'),
-    'chief': ('⭐ Chief of Staff', 'roles/chief-of-staff.md'),
+    'chief': ('⭐ Elin (Chief of Staff)', 'roles/chief-of-staff.md'),
 }
 SPECIALISTS = tuple(k for k in ROLES if k not in ('chief', 'briefings'))
 
