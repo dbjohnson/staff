@@ -99,9 +99,11 @@
       if (timerId !== null) clearTimeout(timerId);
     }
     var data = {};
+    var parseError = false;
     try {
       data = await resp.json();
     } catch (_err) {
+      parseError = true;
       data = { error: 'Unexpected server response.' };
     }
     if (!resp.ok) {
@@ -111,6 +113,11 @@
         httpErr.isNetwork = true;
       }
       throw httpErr;
+    }
+    if (parseError) {
+      var parseErr = new Error('Unexpected server response.');
+      parseErr.status = resp.status;
+      throw parseErr;
     }
     return data;
   }
@@ -125,13 +132,18 @@
       body: JSON.stringify(payload)
     });
     var data = {};
+    var parseError = false;
     try {
       data = await resp.json();
     } catch (_err) {
+      parseError = true;
       data = { error: 'Unexpected server response.' };
     }
     if (!resp.ok) {
       throw new Error(data.error || ('Request failed with status ' + resp.status));
+    }
+    if (parseError) {
+      throw new Error('Unexpected server response.');
     }
     return data;
   }
@@ -2753,7 +2765,6 @@
             forceScroll: !keepScroll || (nextFingerprint !== prevFingerprint && !running),
             pending: pending,
             running: running,
-            runningSince: data._runningSince,
             title: title
           });
         }

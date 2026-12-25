@@ -1356,7 +1356,6 @@ def is_valid_upload_basename(name):
         or '/' in name
         or '\\' in name
         or '\x00' in name
-        or name in ('.', '..')
         or Path(name).name != name
     ):
         return False
@@ -1452,10 +1451,8 @@ def is_valid_note_basename(name):
         and '/' not in name
         and '\\' not in name
         and '\x00' not in name
-        and name not in ('.', '..')
         and Path(name).name == name
         and name.endswith('.md')
-        and name != '.md'
     )
 
 
