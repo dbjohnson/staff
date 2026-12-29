@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 import bootstrap as b
 
@@ -118,3 +119,32 @@ class DirectoryTests(unittest.TestCase):
         for r in ('chief','briefings'):
             with self.assertRaises(ValueError):
                 b.dispatch(self.db, 'trial', r, 'x', 10)
+
+    def test_active_cli_prefers_live_serve_over_stale_service_launcher(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            old_bin = home / '.t3/runtime/versions/0.1.18-nightly.1/t3'
+            new_bin = home / '.t3/runtime/versions/0.1.19-nightly.2/t3'
+            old_bin.parent.mkdir(parents=True)
+            new_bin.parent.mkdir(parents=True)
+            old_bin.write_text('', encoding='utf-8')
+            new_bin.write_text('', encoding='utf-8')
+            fake_proc = {
+                '101': (old_bin, [str(old_bin), '__service-launcher']),
+                '202': (new_bin, [str(new_bin), 'serve']),
+                '203': (new_bin, [str(new_bin), '__process-launcher']),
+            }
+            orig_resolve = Path.resolve
+
+            def fake_resolve(path_obj, strict=False):
+                parts = path_obj.parts
+                if len(parts) == 4 and parts[1] == 'proc' and parts[3] == 'exe' and parts[2] in fake_proc:
+                    return fake_proc[parts[2]][0]
+                return orig_resolve(path_obj, strict=strict)
+
+            with mock.patch.object(Path, 'home', return_value=home), \
+                 mock.patch.object(b.shutil, 'which', return_value='/usr/bin/pgrep'), \
+                 mock.patch.object(b.subprocess, 'run', return_value=mock.Mock(stdout='101\n202\n203\n')), \
+                 mock.patch.object(Path, 'resolve', fake_resolve), \
+                 mock.patch.object(b, '_proc_cmdline', side_effect=lambda pid: fake_proc[str(pid)][1]):
+                self.assertEqual(b.active_cli(), str(new_bin))

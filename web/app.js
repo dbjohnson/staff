@@ -2786,7 +2786,8 @@
           wasDisconnected = true;
           setChatStatusBadge('reconnecting', 'waiting');
           if (consecutiveChatErrors >= 2) {
-            showFeedback(chatFeedback, 'Connection paused. Reconnecting automatically...', 'warn');
+            var detail = (err && err.status === 503 && err.message) ? (' (' + err.message + ')') : '';
+            showFeedback(chatFeedback, 'Connection paused' + detail + '. Reconnecting automatically...', 'warn');
           }
           var retryDelay = Math.min(15000, 1500 * Math.pow(2, Math.min(consecutiveChatErrors - 1, 3)));
           schedulePoll(role, retryDelay);

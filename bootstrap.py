@@ -56,9 +56,19 @@ def connect():
     return db
 
 
+def _proc_cmdline(pid):
+    try:
+        raw = (Path('/proc') / str(pid) / 'cmdline').read_bytes()
+    except OSError:
+        return []
+    return [part.decode('utf-8', errors='replace') for part in raw.split(b'\x00') if part]
+
+
 def active_cli():
-    # Nightly can stage the next build while the current server still owns its DB.
+    # Nightly can stage the next build while the current server still owns its DB,
+    # and __service-launcher can stay on the boot build after an in-place server update.
     base = Path.home() / '.t3/runtime/versions'
+    servers = set()
     active = set()
     if base.is_dir() and Path('/proc').is_dir() and shutil.which('pgrep'):
         result = subprocess.run(['pgrep', '-u', str(os.getuid()), '-x', 't3'],
@@ -69,7 +79,15 @@ def active_cli():
             except OSError:
                 continue
             if binary.name == 't3' and binary.parent.parent == base:
-                active.add(str(binary))
+                cmdline = _proc_cmdline(pid)
+                sub = cmdline[1] if len(cmdline) > 1 else ''
+                if sub == 'serve':
+                    servers.add(str(binary))
+                if sub != '__service-launcher':
+                    active.add(str(binary))
+    if servers:
+        require(len(servers) <= 1, 'Multiple live T3 servers. Retry when only one server is running.')
+        return servers.pop()
     require(len(active) <= 1, 'Multiple live T3 builds. Retry when only the server is running.')
     if active:
         return active.pop()
